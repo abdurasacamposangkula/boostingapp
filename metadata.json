@@ -1,0 +1,6 @@
+{
+  "name": "PROBOOSTPH",
+  "description": "Social media marketing panel with automated orders, wallet funding, reseller API v2, support ticketing, and Android Capacitor support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

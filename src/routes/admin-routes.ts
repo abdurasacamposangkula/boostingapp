@@ -1,0 +1,1452 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { and, asc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  announcements,
+  orders,
+  passwordResetTokens,
+  paymentMethods,
+  providerConfigs,
+  serviceCategories,
+  services,
+  siteSettings,
+  tickets,
+  transactions,
+  users,
+} from '../db/schema.ts';
+import { getAdminOverview } from '../db/queries.ts';
+import { ensureCatalogSeeded } from '../db/seed.ts';
+import { requireAdmin, requireAuth, sanitizeUser, type AuthRequest } from '../middleware/auth.ts';
+import {
+  generatePasswordResetToken,
+  isAllowedExternalProviderUrl,
+  isSafeHttpUrl,
+} from '../lib/security.ts';
+
+export const adminRouter = Router();
+
+adminRouter.use(requireAuth, requireAdmin);
+
+function inferPlatformFromName(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('instagram') || lower.includes('ig ')) return 'Instagram';
+  if (lower.includes('tiktok') || lower.includes('tik tok')) return 'TikTok';
+  if (lower.includes('youtube') || lower.includes('yt ')) return 'YouTube';
+  if (lower.includes('facebook') || lower.includes('fb ')) return 'Facebook';
+  if (lower.includes('twitter') || lower.includes(' x ')) return 'Twitter/X';
+  if (lower.includes('telegram') || lower.includes('tg ')) return 'Telegram';
+  if (lower.includes('shopee')) return 'Shopee';
+  if (lower.includes('spotify')) return 'Spotify';
+  if (lower.includes('linkedin')) return 'LinkedIn';
+  if (lower.includes('twitch')) return 'Twitch';
+  if (lower.includes('discord')) return 'Discord';
+  if (lower.includes('threads')) return 'Threads';
+  return 'Other';
+}
+
+async function callUpstreamProvider(
+  apiUrl: string,
+  apiKey: string,
+  action: 'balance' | 'services',
+): Promise<unknown> {
+  if (!isAllowedExternalProviderUrl(apiUrl)) {
+    throw new Error('Provider URL must be a valid public https:// endpoint.');
+  }
+
+  const formBody = new URLSearchParams({ key: apiKey, action });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: formBody.toString(),
+      redirect: 'error',
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Provider returned HTTP ${response.status}.`);
+    }
+
+    const data: unknown = await response.json();
+    if (
+      data &&
+      typeof data === 'object' &&
+      !Array.isArray(data) &&
+      'error' in data &&
+      typeof (data as Record<string, unknown>)['error'] === 'string'
+    ) {
+      throw new Error(String((data as Record<string, unknown>)['error']));
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Provider request timed out after 15 seconds.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveProviderKey(envVarName: string, overrideKey?: string): string | null {
+  const temp = overrideKey?.trim();
+  if (temp) return temp;
+  const fromEnv = process.env[envVarName]?.trim();
+  return fromEnv || null;
+}
+
+// ---------- Overview ----------
+adminRouter.get('/overview', async (_req, res) => {
+  try {
+    await ensureCatalogSeeded();
+    const overview = await getAdminOverview();
+    res.json(overview);
+  } catch (error: unknown) {
+    console.error('GET /api/admin/overview failed:', error);
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unable to load admin overview.' });
+  }
+});
+
+// ---------- Site Branding & Registration Settings ----------
+const siteSettingsSchema = z.object({
+  siteName: z.string().trim().min(2, 'Website/App name must be at least 2 characters.').max(60),
+  siteTagline: z.string().trim().min(2, 'Tagline must be at least 2 characters.').max(120),
+  supportEmail: z
+    .string()
+    .trim()
+    .max(160)
+    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Enter a valid support email.'),
+  allowRegistration: z.boolean(),
+});
+
+adminRouter.patch('/settings', async (req, res) => {
+  const parsed = siteSettingsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings payload.' });
+    return;
+  }
+
+  try {
+    const now = new Date();
+    const [updated] = await db
+      .insert(siteSettings)
+      .values({
+        id: 1,
+        siteName: parsed.data.siteName,
+        siteTagline: parsed.data.siteTagline,
+        supportEmail: parsed.data.supportEmail,
+        allowRegistration: parsed.data.allowRegistration,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: siteSettings.id,
+        set: {
+          siteName: parsed.data.siteName,
+          siteTagline: parsed.data.siteTagline,
+          supportEmail: parsed.data.supportEmail,
+          allowRegistration: parsed.data.allowRegistration,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    res.json({ settings: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/settings failed:', error);
+    res.status(500).json({ error: 'Unable to save site settings.' });
+  }
+});
+
+// ---------- Orders ----------
+const adminOrderUpdateSchema = z.object({
+  status: z.enum(['Pending', 'Processing', 'In Progress', 'Completed', 'Partial', 'Canceled']),
+  startCount: z.coerce.number().int().min(0).optional(),
+  remains: z.coerce.number().int().min(0).optional(),
+  link: z.string().trim().min(4).max(500).optional(),
+  refillRequested: z.boolean().optional(),
+  issuePartialRefund: z.boolean().optional(),
+});
+
+adminRouter.patch('/orders/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+  const parsed = adminOrderUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid order update.' });
+    return;
+  }
+  if (parsed.data.link && !isSafeHttpUrl(parsed.data.link)) {
+    res.status(400).json({ error: 'Link must start with https:// or http://.' });
+    return;
+  }
+
+  try {
+    const updatedOrder = await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(orders).where(eq(orders.id, id)).limit(1);
+      if (!current) return null;
+
+      const nextRemains =
+        parsed.data.status === 'Completed'
+          ? 0
+          : parsed.data.remains !== undefined
+            ? Math.min(parsed.data.remains, current.quantity)
+            : current.remains;
+
+      if (parsed.data.status === 'Canceled') {
+        const [canceledOrder] = await tx
+          .update(orders)
+          .set({
+            status: 'Canceled',
+            startCount: parsed.data.startCount ?? current.startCount,
+            remains: nextRemains,
+            link: parsed.data.link ?? current.link,
+            refillRequested: parsed.data.refillRequested ?? false,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(orders.id, id), ne(orders.status, 'Canceled')))
+          .returning();
+
+        if (!canceledOrder) return current;
+
+        const refundAmount = Number(current.charge).toFixed(4);
+        const [refundedUser] = await tx
+          .update(users)
+          .set({
+            balance: sql`${users.balance} + ${refundAmount}::numeric`,
+            totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundAmount}::numeric)`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, current.userId))
+          .returning();
+
+        if (refundedUser) {
+          await tx.insert(transactions).values({
+            userId: current.userId,
+            type: 'refund',
+            paymentMethod: 'Wallet',
+            referenceNo: `REF-ORD-${current.id}`,
+            amount: refundAmount,
+            balanceAfter: refundedUser.balance,
+            status: 'Completed',
+            notes: `Automatic refund for canceled order #${current.id}`,
+          });
+        }
+        return canceledOrder;
+      }
+
+      const [updated] = await tx
+        .update(orders)
+        .set({
+          status: parsed.data.status,
+          startCount: parsed.data.startCount ?? current.startCount,
+          remains: nextRemains,
+          link: parsed.data.link ?? current.link,
+          refillRequested: parsed.data.refillRequested ?? current.refillRequested,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, id))
+        .returning();
+
+      // Optional proportional refund for Partial status
+      if (
+        parsed.data.status === 'Partial' &&
+        parsed.data.issuePartialRefund &&
+        current.status !== 'Partial' &&
+        current.status !== 'Canceled' &&
+        nextRemains > 0 &&
+        current.quantity > 0
+      ) {
+        const ratio = Math.min(1, nextRemains / current.quantity);
+        const refundVal = Number((Number(current.charge) * ratio).toFixed(4));
+        if (refundVal > 0) {
+          const refundStr = refundVal.toFixed(4);
+          const [refundedUser] = await tx
+            .update(users)
+            .set({
+              balance: sql`${users.balance} + ${refundStr}::numeric`,
+              totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundStr}::numeric)`,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.id, current.userId))
+            .returning();
+
+          if (refundedUser) {
+            await tx.insert(transactions).values({
+              userId: current.userId,
+              type: 'refund',
+              paymentMethod: 'Wallet',
+              referenceNo: `PREF-ORD-${current.id}`,
+              amount: refundStr,
+              balanceAfter: refundedUser.balance,
+              status: 'Completed',
+              notes: `Partial refund (${nextRemains} undelivered) for order #${current.id}`,
+            });
+          }
+        }
+      }
+
+      return updated;
+    });
+
+    if (!updatedOrder) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ order: updatedOrder });
+  } catch (error) {
+    console.error('PATCH /api/admin/orders/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update order.' });
+  }
+});
+
+const bulkOrderSchema = z.object({
+  orderIds: z.array(z.coerce.number().int().positive()).min(1).max(100),
+  status: z.enum(['Pending', 'Processing', 'In Progress', 'Completed', 'Canceled']),
+});
+
+adminRouter.post('/orders/bulk', async (req, res) => {
+  const parsed = bulkOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk order request.' });
+    return;
+  }
+
+  try {
+    let updatedCount = 0;
+    await db.transaction(async (tx) => {
+      for (const orderId of parsed.data.orderIds) {
+        const [current] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+        if (!current) continue;
+
+        if (parsed.data.status === 'Canceled') {
+          const [canceled] = await tx
+            .update(orders)
+            .set({ status: 'Canceled', refillRequested: false, updatedAt: new Date() })
+            .where(and(eq(orders.id, orderId), ne(orders.status, 'Canceled')))
+            .returning();
+          if (canceled) {
+            const refundStr = Number(current.charge).toFixed(4);
+            const [refundedUser] = await tx
+              .update(users)
+              .set({
+                balance: sql`${users.balance} + ${refundStr}::numeric`,
+                totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundStr}::numeric)`,
+                updatedAt: new Date(),
+              })
+              .where(eq(users.id, current.userId))
+              .returning();
+            if (refundedUser) {
+              await tx.insert(transactions).values({
+                userId: current.userId,
+                type: 'refund',
+                paymentMethod: 'Wallet',
+                referenceNo: `REF-ORD-${current.id}`,
+                amount: refundStr,
+                balanceAfter: refundedUser.balance,
+                status: 'Completed',
+                notes: `Bulk cancel refund for order #${current.id}`,
+              });
+            }
+            updatedCount += 1;
+          }
+        } else {
+          await tx
+            .update(orders)
+            .set({
+              status: parsed.data.status,
+              remains: parsed.data.status === 'Completed' ? 0 : current.remains,
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, orderId));
+          updatedCount += 1;
+        }
+      }
+    });
+
+    res.json({ updatedCount });
+  } catch (error) {
+    console.error('POST /api/admin/orders/bulk failed:', error);
+    res.status(500).json({ error: 'Bulk order update failed.' });
+  }
+});
+
+// ---------- Categories CRUD ----------
+const categorySchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  platform: z.string().trim().min(2).max(40),
+  sortOrder: z.coerce.number().int().min(0).max(9999).default(0),
+  isActive: z.boolean().default(true),
+});
+
+adminRouter.post('/categories', async (req, res) => {
+  const parsed = categorySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid category fields.' });
+    return;
+  }
+  try {
+    const [created] = await db.insert(serviceCategories).values(parsed.data).returning();
+    res.status(201).json({ category: created });
+  } catch (error) {
+    console.error('POST /api/admin/categories failed:', error);
+    res.status(409).json({ error: 'Category name already exists or could not be created.' });
+  }
+});
+
+adminRouter.patch('/categories/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid category ID.' });
+    return;
+  }
+  const parsed = categorySchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid category update.' });
+    return;
+  }
+  try {
+    const [updated] = await db
+      .update(serviceCategories)
+      .set(parsed.data)
+      .where(eq(serviceCategories.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    res.json({ category: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/categories/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update category.' });
+  }
+});
+
+adminRouter.delete('/categories/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid category ID.' });
+    return;
+  }
+  try {
+    const linked = await db
+      .select({ id: services.id })
+      .from(services)
+      .where(eq(services.categoryId, id))
+      .limit(1);
+    if (linked[0]) {
+      res.status(400).json({ error: 'Move or delete all services in this category first.' });
+      return;
+    }
+    const [deleted] = await db
+      .delete(serviceCategories)
+      .where(eq(serviceCategories.id, id))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/admin/categories/:id failed:', error);
+    res.status(500).json({ error: 'Unable to delete category.' });
+  }
+});
+
+// ---------- Services CRUD & Bulk Price Adjuster ----------
+const serviceFullSchema = z.object({
+  categoryId: z.coerce.number().int().positive(),
+  name: z.string().trim().min(2).max(200),
+  platform: z.string().trim().min(2).max(40),
+  description: z.string().trim().min(2).max(1200),
+  ratePer1000: z.coerce.number().positive(),
+  minQty: z.coerce.number().int().positive(),
+  maxQty: z.coerce.number().int().positive(),
+  avgTime: z.string().trim().min(1).max(60).default('1-2 hours'),
+  refillAvailable: z.boolean().default(false),
+  cancelAvailable: z.boolean().default(false),
+  serviceType: z.enum(['Default', 'Custom Comments', 'Package']).default('Default'),
+  providerName: z.string().trim().min(1).max(100).default('Direct'),
+  providerServiceId: z.string().trim().max(60).nullable().optional(),
+  isActive: z.boolean().default(true),
+});
+
+adminRouter.post('/services', async (req, res) => {
+  const parsed = serviceFullSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid service payload.' });
+    return;
+  }
+  if (parsed.data.maxQty < parsed.data.minQty) {
+    res.status(400).json({ error: 'Max quantity must be >= min quantity.' });
+    return;
+  }
+  try {
+    const [created] = await db
+      .insert(services)
+      .values({
+        ...parsed.data,
+        ratePer1000: parsed.data.ratePer1000.toFixed(4),
+        providerServiceId: parsed.data.providerServiceId || null,
+      })
+      .returning();
+    res.status(201).json({ service: created });
+  } catch (error) {
+    console.error('POST /api/admin/services failed:', error);
+    res.status(500).json({ error: 'Unable to create service.' });
+  }
+});
+
+adminRouter.patch('/services/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid service ID.' });
+    return;
+  }
+  const parsed = serviceFullSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid service update.' });
+    return;
+  }
+
+  try {
+    const payload: Record<string, unknown> = { ...parsed.data };
+    if (parsed.data.ratePer1000 !== undefined) {
+      payload['ratePer1000'] = parsed.data.ratePer1000.toFixed(4);
+    }
+    if (
+      parsed.data.minQty !== undefined &&
+      parsed.data.maxQty !== undefined &&
+      parsed.data.maxQty < parsed.data.minQty
+    ) {
+      res.status(400).json({ error: 'Max quantity must be >= min quantity.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(services)
+      .set(payload)
+      .where(eq(services.id, id))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Service not found.' });
+      return;
+    }
+    res.json({ service: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/services/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update service.' });
+  }
+});
+
+adminRouter.post('/services/:id/duplicate', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid service ID.' });
+    return;
+  }
+  try {
+    const [orig] = await db.select().from(services).where(eq(services.id, id)).limit(1);
+    if (!orig) {
+      res.status(404).json({ error: 'Service not found.' });
+      return;
+    }
+    const [copy] = await db
+      .insert(services)
+      .values({
+        categoryId: orig.categoryId,
+        name: `${orig.name} (Copy)`,
+        platform: orig.platform,
+        description: orig.description,
+        ratePer1000: orig.ratePer1000,
+        minQty: orig.minQty,
+        maxQty: orig.maxQty,
+        avgTime: orig.avgTime,
+        refillAvailable: orig.refillAvailable,
+        cancelAvailable: orig.cancelAvailable,
+        serviceType: orig.serviceType,
+        providerName: orig.providerName,
+        providerServiceId: null,
+        isActive: false,
+      })
+      .returning();
+    res.status(201).json({ service: copy });
+  } catch (error) {
+    console.error('POST /api/admin/services/:id/duplicate failed:', error);
+    res.status(500).json({ error: 'Unable to duplicate service.' });
+  }
+});
+
+adminRouter.delete('/services/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid service ID.' });
+    return;
+  }
+  try {
+    const linkedOrders = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(eq(orders.serviceId, id))
+      .limit(1);
+    if (linkedOrders[0]) {
+      res.status(400).json({ error: 'This service has existing orders. Disable it instead of deleting.' });
+      return;
+    }
+    await db.delete(services).where(eq(services.id, id));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/admin/services/:id failed:', error);
+    res.status(500).json({ error: 'Unable to delete service.' });
+  }
+});
+
+const bulkPriceSchema = z.object({
+  scope: z.enum(['all', 'platform', 'category', 'provider']),
+  targetValue: z.string().trim().optional(),
+  mode: z.enum(['percent', 'fixed']),
+  amount: z.coerce.number().finite().refine((v) => v !== 0, 'Adjustment cannot be zero.'),
+});
+
+adminRouter.post('/services/bulk-price', async (req, res) => {
+  const parsed = bulkPriceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk price request.' });
+    return;
+  }
+
+  try {
+    let targetServices = await db.select().from(services);
+    if (parsed.data.scope === 'platform' && parsed.data.targetValue) {
+      targetServices = targetServices.filter((s) => s.platform === parsed.data.targetValue);
+    } else if (parsed.data.scope === 'category' && parsed.data.targetValue) {
+      targetServices = targetServices.filter((s) => s.categoryId === Number(parsed.data.targetValue));
+    } else if (parsed.data.scope === 'provider' && parsed.data.targetValue) {
+      targetServices = targetServices.filter((s) => s.providerName === parsed.data.targetValue);
+    }
+
+    let updatedCount = 0;
+    await db.transaction(async (tx) => {
+      for (const s of targetServices) {
+        const currentRate = Number(s.ratePer1000);
+        const nextRate =
+          parsed.data.mode === 'percent'
+            ? currentRate * (1 + parsed.data.amount / 100)
+            : currentRate + parsed.data.amount;
+        const clamped = Math.max(0.01, Number(nextRate.toFixed(4)));
+        await tx
+          .update(services)
+          .set({ ratePer1000: clamped.toFixed(4) })
+          .where(eq(services.id, s.id));
+        updatedCount += 1;
+      }
+    });
+
+    res.json({ updatedCount });
+  } catch (error) {
+    console.error('POST /api/admin/services/bulk-price failed:', error);
+    res.status(500).json({ error: 'Unable to apply bulk price adjustment.' });
+  }
+});
+
+// ---------- Deposits & Payment Methods ----------
+const adminDepositDecisionSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+});
+
+adminRouter.post('/deposits/:id/decision', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid transaction ID.' });
+    return;
+  }
+  const parsed = adminDepositDecisionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid decision.' });
+    return;
+  }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+      if (!current || current.type !== 'deposit') {
+        return { ok: false as const, status: 404, error: 'Deposit transaction not found.' };
+      }
+      if (current.status !== 'Pending') {
+        return { ok: false as const, status: 400, error: 'This deposit has already been processed.' };
+      }
+
+      if (parsed.data.decision === 'reject') {
+        const [rejected] = await tx
+          .update(transactions)
+          .set({ status: 'Rejected', notes: `${current.notes ?? ''} (Rejected by admin)`.trim() })
+          .where(and(eq(transactions.id, id), eq(transactions.status, 'Pending')))
+          .returning();
+        if (!rejected) return { ok: false as const, status: 400, error: 'Already processed.' };
+        return { ok: true as const, transaction: rejected };
+      }
+
+      const [claimed] = await tx
+        .update(transactions)
+        .set({ status: 'Completed', notes: `Approved (${current.paymentMethod})` })
+        .where(and(eq(transactions.id, id), eq(transactions.status, 'Pending')))
+        .returning();
+      if (!claimed) return { ok: false as const, status: 400, error: 'Already processed.' };
+
+      const creditStr = Number(current.amount).toFixed(4);
+      const [creditedUser] = await tx
+        .update(users)
+        .set({
+          balance: sql`${users.balance} + ${creditStr}::numeric`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, current.userId))
+        .returning();
+
+      const [approved] = await tx
+        .update(transactions)
+        .set({ balanceAfter: creditedUser.balance })
+        .where(eq(transactions.id, id))
+        .returning();
+
+      return { ok: true as const, transaction: approved };
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ transaction: result.transaction });
+  } catch (error) {
+    console.error('POST /api/admin/deposits/:id/decision failed:', error);
+    res.status(500).json({ error: 'Unable to process deposit decision.' });
+  }
+});
+
+const paymentMethodSchema = z.object({
+  name: z.string().trim().min(2).max(60),
+  accountName: z.string().trim().min(2).max(120),
+  accountDetails: z.string().trim().min(2).max(200),
+  instructions: z.string().trim().min(5).max(500),
+  minAmount: z.coerce.number().positive(),
+  maxAmount: z.coerce.number().positive(),
+  sortOrder: z.coerce.number().int().min(0).default(0),
+  isActive: z.boolean().default(true),
+});
+
+adminRouter.post('/payment-methods', async (req, res) => {
+  const parsed = paymentMethodSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid payment method.' });
+    return;
+  }
+  try {
+    const [created] = await db
+      .insert(paymentMethods)
+      .values({
+        ...parsed.data,
+        minAmount: parsed.data.minAmount.toFixed(2),
+        maxAmount: parsed.data.maxAmount.toFixed(2),
+      })
+      .returning();
+    res.status(201).json({ paymentMethod: created });
+  } catch (error) {
+    console.error('POST /api/admin/payment-methods failed:', error);
+    res.status(409).json({ error: 'Payment method name already exists.' });
+  }
+});
+
+adminRouter.patch('/payment-methods/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid payment method ID.' });
+    return;
+  }
+  const parsed = paymentMethodSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid update payload.' });
+    return;
+  }
+  try {
+    const payload: Record<string, unknown> = { ...parsed.data };
+    if (parsed.data.minAmount !== undefined) payload['minAmount'] = parsed.data.minAmount.toFixed(2);
+    if (parsed.data.maxAmount !== undefined) payload['maxAmount'] = parsed.data.maxAmount.toFixed(2);
+    const [updated] = await db
+      .update(paymentMethods)
+      .set(payload)
+      .where(eq(paymentMethods.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Payment method not found.' });
+      return;
+    }
+    res.json({ paymentMethod: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/payment-methods/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update payment method.' });
+  }
+});
+
+adminRouter.delete('/payment-methods/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid payment method ID.' });
+    return;
+  }
+  await db.delete(paymentMethods).where(eq(paymentMethods.id, id));
+  res.json({ ok: true });
+});
+
+// ---------- Users ----------
+const adminUserPatchSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  role: z.enum(['user', 'admin']).optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+});
+
+adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
+  const userId = Number(req.params['id']);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const parsed = adminUserPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user update.' });
+    return;
+  }
+  if (userId === req.authUser!.id && parsed.data.role === 'user') {
+    res.status(400).json({ error: 'You cannot remove your own admin role.' });
+    return;
+  }
+  if (userId === req.authUser!.id && parsed.data.status === 'suspended') {
+    res.status(400).json({ error: 'You cannot suspend your own account.' });
+    return;
+  }
+
+  try {
+    const [updated] = await db
+      .update(users)
+      .set({ ...parsed.data, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    res.json({ user: sanitizeUser(updated) });
+  } catch (error) {
+    console.error('PATCH /api/admin/users/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update user.' });
+  }
+});
+
+const adminAdjustBalanceSchema = z.object({
+  amount: z.coerce.number().finite().refine((v) => v !== 0, 'Amount cannot be zero.'),
+  reason: z.string().trim().min(3).max(200),
+});
+
+adminRouter.post('/users/:id/balance', async (req, res) => {
+  const userId = Number(req.params['id']);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const parsed = adminAdjustBalanceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid balance adjustment.' });
+    return;
+  }
+
+  try {
+    const amountNum = Number(parsed.data.amount.toFixed(4));
+    const amountStr = Math.abs(amountNum).toFixed(4);
+
+    const updated = await db.transaction(async (tx) => {
+      const [user] =
+        amountNum > 0
+          ? await tx
+              .update(users)
+              .set({
+                balance: sql`${users.balance} + ${amountStr}::numeric`,
+                updatedAt: new Date(),
+              })
+              .where(eq(users.id, userId))
+              .returning()
+          : await tx
+              .update(users)
+              .set({
+                balance: sql`${users.balance} - ${amountStr}::numeric`,
+                updatedAt: new Date(),
+              })
+              .where(and(eq(users.id, userId), gte(users.balance, amountStr)))
+              .returning();
+
+      if (!user) return null;
+
+      await tx.insert(transactions).values({
+        userId,
+        type: amountNum > 0 ? 'admin_credit' : 'admin_debit',
+        paymentMethod: 'Admin Adjustment',
+        referenceNo: `ADJ-${Date.now()}`,
+        amount: amountNum.toFixed(4),
+        balanceAfter: user.balance,
+        status: 'Completed',
+        notes: parsed.data.reason,
+      });
+      return user;
+    });
+
+    if (!updated) {
+      res.status(400).json({ error: 'User not found or insufficient balance for debit.' });
+      return;
+    }
+    res.json({ user: sanitizeUser(updated) });
+  } catch (error) {
+    console.error('POST /api/admin/users/:id/balance failed:', error);
+    res.status(500).json({ error: 'Unable to adjust user balance.' });
+  }
+});
+
+adminRouter.post('/users/:id/reset-token', async (req, res) => {
+  const userId = Number(req.params['id']);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+
+  try {
+    const [target] = await db
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const { token, tokenHash } = generatePasswordResetToken();
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 30); // 30 minutes
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(
+          and(eq(passwordResetTokens.userId, target.id), isNull(passwordResetTokens.usedAt)),
+        );
+
+      await tx.insert(passwordResetTokens).values({
+        userId: target.id,
+        tokenHash,
+        expiresAt,
+      });
+    });
+
+    const appUrl = process.env['APP_URL']?.trim();
+    const host = (req.headers['x-forwarded-host'] ?? req.headers['host']) as string | undefined;
+    const proto = req.headers['x-forwarded-proto'] === 'http' ? 'http' : 'https';
+    const baseUrl =
+      appUrl && isSafeHttpUrl(appUrl)
+        ? appUrl.replace(/\/+$/, '')
+        : host && !/[\s/\\]/.test(host)
+          ? `${proto}://${host}`
+          : '';
+    const resetUrl = baseUrl ? `${baseUrl}/?resetToken=${encodeURIComponent(token)}` : `/?resetToken=${encodeURIComponent(token)}`;
+
+    res.json({
+      email: target.email,
+      token,
+      resetUrl,
+      expiresAt: expiresAt.toISOString(),
+    });
+  } catch (error) {
+    console.error('POST /api/admin/users/:id/reset-token failed:', error);
+    res.status(500).json({ error: 'Unable to generate password reset link.' });
+  }
+});
+
+// ---------- Tickets ----------
+const adminTicketPatchSchema = z.object({
+  status: z.enum(['Open', 'Answered', 'Closed']).optional(),
+  priority: z.enum(['Low', 'Normal', 'High']).optional(),
+});
+
+adminRouter.patch('/tickets/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid ticket ID.' });
+    return;
+  }
+  const parsed = adminTicketPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid ticket update.' });
+    return;
+  }
+  try {
+    const [updated] = await db
+      .update(tickets)
+      .set({ ...parsed.data, updatedAt: new Date() })
+      .where(eq(tickets.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    res.json({ ticket: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/tickets/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update ticket.' });
+  }
+});
+
+// ---------- Announcements ----------
+const announcementSchema = z.object({
+  title: z.string().trim().min(3).max(160),
+  body: z.string().trim().min(5).max(1000),
+  category: z.string().trim().min(2).max(50).default('Service Update'),
+  isPublished: z.boolean().default(true),
+});
+
+adminRouter.post('/announcements', async (req, res) => {
+  const parsed = announcementSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid announcement.' });
+    return;
+  }
+  try {
+    const [created] = await db.insert(announcements).values(parsed.data).returning();
+    res.status(201).json({ announcement: created });
+  } catch (error) {
+    console.error('POST /api/admin/announcements failed:', error);
+    res.status(500).json({ error: 'Unable to create announcement.' });
+  }
+});
+
+adminRouter.patch('/announcements/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid announcement ID.' });
+    return;
+  }
+  const parsed = announcementSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid announcement update.' });
+    return;
+  }
+  try {
+    const [updated] = await db
+      .update(announcements)
+      .set(parsed.data)
+      .where(eq(announcements.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Announcement not found.' });
+      return;
+    }
+    res.json({ announcement: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/announcements/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update announcement.' });
+  }
+});
+
+adminRouter.delete('/announcements/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid announcement ID.' });
+    return;
+  }
+  await db.delete(announcements).where(eq(announcements.id, id));
+  res.json({ ok: true });
+});
+
+// ---------- Upstream API Providers & Live Service/Category Fetcher ----------
+const providerSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  apiUrl: z.string().trim().url(),
+  apiKeyEnvVar: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(/^[A-Z][A-Z0-9_]*$/, 'Use an uppercase env variable name like UPSTREAM_PROVIDER_KEY.')
+    .refine(
+      (v) => v.includes('_') || v.length < 24,
+      'Enter an env variable name (like UPSTREAM_PROVIDER_KEY), not your raw API key. Save the key in Settings → Secrets or use the one-time key box when fetching.',
+    ),
+  currency: z.enum(['USD', 'PHP', 'EUR']).default('USD'),
+  exchangeRate: z.coerce.number().positive().default(58),
+  markupPercent: z.coerce.number().min(0).max(1000).default(25),
+  isActive: z.boolean().default(true),
+});
+
+adminRouter.post('/providers', async (req, res) => {
+  const parsed = providerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid provider details.' });
+    return;
+  }
+  if (!isAllowedExternalProviderUrl(parsed.data.apiUrl)) {
+    res.status(400).json({ error: 'Provider URL must be a public https:// endpoint.' });
+    return;
+  }
+  try {
+    const [created] = await db
+      .insert(providerConfigs)
+      .values({
+        name: parsed.data.name,
+        apiUrl: parsed.data.apiUrl,
+        apiKeyEnvVar: parsed.data.apiKeyEnvVar,
+        currency: parsed.data.currency,
+        exchangeRate: parsed.data.exchangeRate.toFixed(4),
+        markupPercent: parsed.data.markupPercent.toFixed(2),
+        isActive: parsed.data.isActive,
+      })
+      .returning();
+    res.status(201).json({ provider: created });
+  } catch (error) {
+    console.error('POST /api/admin/providers failed:', error);
+    res.status(500).json({ error: 'Unable to save provider configuration.' });
+  }
+});
+
+adminRouter.patch('/providers/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid provider ID.' });
+    return;
+  }
+  const parsed = providerSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid provider update.' });
+    return;
+  }
+  if (parsed.data.apiUrl && !isAllowedExternalProviderUrl(parsed.data.apiUrl)) {
+    res.status(400).json({ error: 'Provider URL must be a public https:// endpoint.' });
+    return;
+  }
+  try {
+    const payload: Record<string, unknown> = { ...parsed.data };
+    if (parsed.data.exchangeRate !== undefined) {
+      payload['exchangeRate'] = parsed.data.exchangeRate.toFixed(4);
+    }
+    if (parsed.data.markupPercent !== undefined) {
+      payload['markupPercent'] = parsed.data.markupPercent.toFixed(2);
+    }
+    const [updated] = await db
+      .update(providerConfigs)
+      .set(payload)
+      .where(eq(providerConfigs.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Provider not found.' });
+      return;
+    }
+    res.json({ provider: updated });
+  } catch (error) {
+    console.error('PATCH /api/admin/providers/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update provider.' });
+  }
+});
+
+adminRouter.delete('/providers/:id', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid provider ID.' });
+    return;
+  }
+  await db.delete(providerConfigs).where(eq(providerConfigs.id, id));
+  res.json({ ok: true });
+});
+
+adminRouter.post('/providers/:id/balance', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid provider ID.' });
+    return;
+  }
+  const overrideKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+
+  try {
+    const [provider] = await db.select().from(providerConfigs).where(eq(providerConfigs.id, id)).limit(1);
+    if (!provider) {
+      res.status(404).json({ error: 'Provider not found.' });
+      return;
+    }
+    const key = resolveProviderKey(provider.apiKeyEnvVar, overrideKey);
+    if (!key) {
+      res.status(400).json({
+        error: `No API key found in server env "${provider.apiKeyEnvVar}". Set it in Secrets or paste a one-time key in the fetch box.`,
+      });
+      return;
+    }
+
+    const result = await callUpstreamProvider(provider.apiUrl, key, 'balance');
+    res.json({ balance: result });
+  } catch (error) {
+    console.error('POST /api/admin/providers/:id/balance failed:', error);
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Unable to check provider balance.',
+    });
+  }
+});
+
+adminRouter.post('/providers/:id/fetch-services', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid provider ID.' });
+    return;
+  }
+  const overrideKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+
+  try {
+    const [provider] = await db.select().from(providerConfigs).where(eq(providerConfigs.id, id)).limit(1);
+    if (!provider) {
+      res.status(404).json({ error: 'Provider not found.' });
+      return;
+    }
+    const key = resolveProviderKey(provider.apiKeyEnvVar, overrideKey);
+    if (!key) {
+      res.status(400).json({
+        error: `No API key found in server env "${provider.apiKeyEnvVar}". Set it in Secrets or paste a one-time key to fetch live services.`,
+      });
+      return;
+    }
+
+    const raw = await callUpstreamProvider(provider.apiUrl, key, 'services');
+    if (!Array.isArray(raw)) {
+      res.status(502).json({ error: 'Provider did not return a standard SMM services array.' });
+      return;
+    }
+
+    const existingFromProvider = await db
+      .select({ providerServiceId: services.providerServiceId })
+      .from(services)
+      .where(eq(services.providerName, provider.name));
+    const existingSet = new Set(existingFromProvider.map((r) => String(r.providerServiceId ?? '')));
+
+    const fx = provider.currency === 'PHP' ? 1 : Number(provider.exchangeRate) || 58;
+    const markupMult = 1 + (Number(provider.markupPercent) || 0) / 100;
+
+    const normalized = raw
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .slice(0, 5000)
+      .map((item) => {
+        const svcId = String(item['service'] ?? '').trim();
+        const rawRate = Number(item['rate'] ?? 0) || 0;
+        const suggestedPhpRate = Number(Math.max(0.01, rawRate * fx * markupMult).toFixed(4));
+        const rawType = String(item['type'] ?? 'Default');
+        const safeType =
+          rawType.toLowerCase().includes('comment')
+            ? 'Custom Comments'
+            : rawType.toLowerCase().includes('package')
+              ? 'Package'
+              : 'Default';
+
+        const rawName = String(item['name'] ?? '').trim();
+        const rawCategory = String(item['category'] ?? '').trim();
+
+        return {
+          service: svcId,
+          name: (rawName.length > 0 ? rawName : `Service #${svcId}`).slice(0, 200),
+          category: (rawCategory.length > 0 ? rawCategory : 'General').slice(0, 120),
+          type: safeType,
+          rate: rawRate,
+          min: Math.max(1, Math.floor(Number(item['min'] ?? 10) || 10)),
+          max: Math.max(1, Math.floor(Number(item['max'] ?? 10000) || 10000)),
+          refill: Boolean(item['refill']),
+          cancel: Boolean(item['cancel']),
+          suggestedPhpRate,
+          alreadyImported: existingSet.has(svcId),
+        };
+      })
+      .filter((item) => item.service.length > 0);
+
+    const categories = Array.from(new Set(normalized.map((s) => s.category))).sort();
+
+    await db
+      .update(providerConfigs)
+      .set({ lastSyncedAt: new Date() })
+      .where(eq(providerConfigs.id, id));
+
+    res.json({
+      providerName: provider.name,
+      currency: provider.currency,
+      exchangeRate: Number(provider.exchangeRate),
+      markupPercent: Number(provider.markupPercent),
+      categories,
+      services: normalized,
+    });
+  } catch (error) {
+    console.error('POST /api/admin/providers/:id/fetch-services failed:', error);
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Unable to fetch services from provider.',
+    });
+  }
+});
+
+const importServicesSchema = z.object({
+  updateExisting: z.boolean().default(true),
+  items: z
+    .array(
+      z.object({
+        service: z.string().trim().min(1).max(60),
+        name: z.string().trim().max(200).transform((v) => (v.length > 0 ? v : 'Untitled Service')),
+        category: z.string().trim().max(120).transform((v) => (v.length > 0 ? v : 'General')),
+        type: z.enum(['Default', 'Custom Comments', 'Package']).default('Default'),
+        phpRate: z.coerce.number().finite().transform((v) => (v > 0 ? v : 0.01)),
+        min: z.coerce.number().finite().transform((v) => Math.max(1, Math.floor(v || 1))),
+        max: z.coerce.number().finite().transform((v) => Math.max(1, Math.floor(v || 10000))),
+        refill: z.boolean().default(false),
+        cancel: z.boolean().default(false),
+      }),
+    )
+    .min(1)
+    .max(2500),
+});
+
+adminRouter.post('/providers/:id/import-services', async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid provider ID.' });
+    return;
+  }
+  const parsed = importServicesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid import payload.' });
+    return;
+  }
+
+  try {
+    const [provider] = await db.select().from(providerConfigs).where(eq(providerConfigs.id, id)).limit(1);
+    if (!provider) {
+      res.status(404).json({ error: 'Provider not found.' });
+      return;
+    }
+
+    const stats = await db.transaction(async (tx) => {
+      const existingCats = await tx
+        .select()
+        .from(serviceCategories)
+        .orderBy(asc(serviceCategories.sortOrder));
+      const catByName = new Map(existingCats.map((c) => [c.name.toLowerCase(), c]));
+      let maxSort = existingCats.reduce((acc, c) => Math.max(acc, c.sortOrder), 0);
+
+      let createdCategories = 0;
+      let importedServices = 0;
+      let updatedServices = 0;
+
+      const existingProviderServices = await tx
+        .select()
+        .from(services)
+        .where(eq(services.providerName, provider.name));
+      const svcByProviderId = new Map(
+        existingProviderServices.map((s) => [String(s.providerServiceId ?? ''), s]),
+      );
+
+      for (const item of parsed.data.items) {
+        const catKey = item.category.trim().toLowerCase();
+        let cat = catByName.get(catKey);
+        const inferredPlatform = inferPlatformFromName(`${item.category} ${item.name}`);
+
+        if (!cat) {
+          maxSort += 1;
+          const [createdCat] = await tx
+            .insert(serviceCategories)
+            .values({
+              name: item.category.trim(),
+              platform: inferredPlatform,
+              sortOrder: maxSort,
+              isActive: true,
+            })
+            .onConflictDoNothing()
+            .returning();
+
+          if (createdCat) {
+            cat = createdCat;
+            createdCategories += 1;
+          } else {
+            const [found] = await tx
+              .select()
+              .from(serviceCategories)
+              .where(eq(serviceCategories.name, item.category.trim()))
+              .limit(1);
+            cat = found;
+          }
+          if (cat) catByName.set(catKey, cat);
+        }
+
+        if (!cat) continue;
+
+        const existingSvc = svcByProviderId.get(item.service);
+        const safeMax = Math.max(item.min, item.max);
+
+        if (existingSvc) {
+          if (parsed.data.updateExisting) {
+            await tx
+              .update(services)
+              .set({
+                categoryId: cat.id,
+                name: item.name,
+                platform: inferredPlatform,
+                ratePer1000: item.phpRate.toFixed(4),
+                minQty: item.min,
+                maxQty: safeMax,
+                refillAvailable: item.refill,
+                cancelAvailable: item.cancel,
+                serviceType: item.type,
+              })
+              .where(eq(services.id, existingSvc.id));
+            updatedServices += 1;
+          }
+        } else {
+          await tx.insert(services).values({
+            categoryId: cat.id,
+            name: item.name,
+            platform: inferredPlatform,
+            description: `Imported from ${provider.name} (Service #${item.service}). Ensure target link is public before ordering.`,
+            ratePer1000: item.phpRate.toFixed(4),
+            minQty: item.min,
+            maxQty: safeMax,
+            avgTime: '1-2 hours',
+            refillAvailable: item.refill,
+            cancelAvailable: item.cancel,
+            serviceType: item.type,
+            providerName: provider.name,
+            providerServiceId: item.service,
+            isActive: true,
+          });
+          importedServices += 1;
+        }
+      }
+
+      await tx
+        .update(providerConfigs)
+        .set({ lastSyncedAt: new Date() })
+        .where(eq(providerConfigs.id, id));
+
+      return { createdCategories, importedServices, updatedServices };
+    });
+
+    res.json(stats);
+  } catch (error) {
+    console.error('POST /api/admin/providers/:id/import-services failed:', error);
+    res.status(500).json({ error: 'Unable to import selected provider services.' });
+  }
+});
+
+// Keep unused import lint-free if needed later
+void inArray;

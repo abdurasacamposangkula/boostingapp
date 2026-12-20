@@ -1,0 +1,792 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Pencil, Trash2, Plus, Send, Loader2, Save } from 'lucide-react';
+import { apiRequest, formatPHP } from '../../lib/api-client.ts';
+import { StatusText } from '../StatusText.tsx';
+import type {
+  AnnouncementItem,
+  PaymentMethodItem,
+  SiteSettings,
+  TicketItem,
+  TransactionItem,
+} from '../../types.ts';
+
+interface AdminPaymentsTabProps {
+  transactions: TransactionItem[];
+  paymentMethods: PaymentMethodItem[];
+  onRefresh: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AdminPaymentsTab({
+  transactions,
+  paymentMethods,
+  onRefresh,
+  onNotify,
+}: AdminPaymentsTabProps) {
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  // Payment method editor
+  const [editingMethod, setEditingMethod] = useState<PaymentMethodItem | null>(null);
+  const [pmName, setPmName] = useState('');
+  const [pmAcctName, setPmAcctName] = useState('PROBOOSTPH Billing');
+  const [pmDetails, setPmDetails] = useState('');
+  const [pmInstructions, setPmInstructions] = useState('');
+  const [pmMin, setPmMin] = useState('20');
+  const [pmMax, setPmMax] = useState('100000');
+
+  const deposits = transactions.filter((t) => {
+    if (t.type !== 'deposit') return false;
+    return statusFilter === 'All' || t.status === statusFilter;
+  });
+
+  async function decideDeposit(txId: number, decision: 'approve' | 'reject') {
+    setBusyId(txId);
+    try {
+      await apiRequest(`/api/admin/deposits/${txId}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      onNotify(`Deposit #${txId} ${decision === 'approve' ? 'approved and credited' : 'rejected'}.`);
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to process deposit.', true);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function startEditMethod(pm: PaymentMethodItem) {
+    setEditingMethod(pm);
+    setPmName(pm.name);
+    setPmAcctName(pm.accountName);
+    setPmDetails(pm.accountDetails);
+    setPmInstructions(pm.instructions);
+    setPmMin(String(Number(pm.minAmount)));
+    setPmMax(String(Number(pm.maxAmount)));
+  }
+
+  function clearMethodForm() {
+    setEditingMethod(null);
+    setPmName('');
+    setPmAcctName('PROBOOSTPH Billing');
+    setPmDetails('');
+    setPmInstructions('');
+    setPmMin('20');
+    setPmMax('100000');
+  }
+
+  async function saveMethod(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const payload = {
+        name: pmName.trim(),
+        accountName: pmAcctName.trim(),
+        accountDetails: pmDetails.trim(),
+        instructions: pmInstructions.trim(),
+        minAmount: Number(pmMin),
+        maxAmount: Number(pmMax),
+        isActive: editingMethod ? editingMethod.isActive : true,
+      };
+      if (editingMethod) {
+        await apiRequest(`/api/admin/payment-methods/${editingMethod.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        onNotify(`Payment method "${payload.name}" updated.`);
+      } else {
+        await apiRequest('/api/admin/payment-methods', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        onNotify(`Payment method "${payload.name}" added.`);
+      }
+      clearMethodForm();
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save payment method.', true);
+    }
+  }
+
+  async function toggleMethod(pm: PaymentMethodItem) {
+    await apiRequest(`/api/admin/payment-methods/${pm.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !pm.isActive }),
+    });
+    onRefresh();
+  }
+
+  async function deleteMethod(id: number) {
+    await apiRequest(`/api/admin/payment-methods/${id}`, { method: 'DELETE' });
+    onNotify('Payment method deleted.');
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Deposit Verification Queue
+          </h3>
+          <div className="flex gap-1">
+            {['All', 'Pending', 'Completed', 'Rejected'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                  statusFilter === st
+                    ? 'bg-slate-900 text-white dark:bg-blue-600'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                <th className="py-3 px-4">ID</th>
+                <th className="py-3 px-4">User</th>
+                <th className="py-3 px-4">Method & Reference</th>
+                <th className="py-3 px-4 text-right">Amount</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Decision</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {deposits.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-slate-500">
+                    No deposit requests matching this filter.
+                  </td>
+                </tr>
+              ) : (
+                deposits.map((tx) => (
+                  <tr key={tx.id}>
+                    <td className="py-3 px-4 font-mono">#{tx.id}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-slate-900 dark:text-white">{tx.userName}</div>
+                      <div className="text-slate-400">{tx.userEmail}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="font-medium">{tx.paymentMethod}</span> ·{' '}
+                      <span className="font-mono">{tx.referenceNo}</span>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
+                      {formatPHP(tx.amount)}
+                    </td>
+                    <td className="py-3 px-4">
+                      <StatusText status={tx.status} />
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                      {tx.status === 'Pending' ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === tx.id}
+                            onClick={() => void decideDeposit(tx.id, 'approve')}
+                            className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === tx.id}
+                            onClick={() => void decideDeposit(tx.id, 'reject')}
+                            className="font-semibold text-rose-700 dark:text-rose-400 hover:underline"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-slate-400">Processed</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Payment Methods Configuration */}
+      <form
+        onSubmit={saveMethod}
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            {editingMethod ? `Edit Payment Account: ${editingMethod.name}` : 'Configure Payment Accounts (Shown on Add Funds)'}
+          </h3>
+          {editingMethod && (
+            <button type="button" onClick={clearMethodForm} className="text-xs text-slate-500 hover:underline">
+              Cancel edit
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <input
+            required
+            value={pmName}
+            onChange={(e) => setPmName(e.target.value)}
+            placeholder="Method (e.g. GCash, Maya, GoTyme)"
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          />
+          <input
+            required
+            value={pmAcctName}
+            onChange={(e) => setPmAcctName(e.target.value)}
+            placeholder="Account Name"
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          />
+          <input
+            required
+            value={pmDetails}
+            onChange={(e) => setPmDetails(e.target.value)}
+            placeholder="Mobile / Bank Account No."
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="number"
+              required
+              value={pmMin}
+              onChange={(e) => setPmMin(e.target.value)}
+              placeholder="Min ₱"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+            />
+            <input
+              type="number"
+              required
+              value={pmMax}
+              onChange={(e) => setPmMax(e.target.value)}
+              placeholder="Max ₱"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+            />
+          </div>
+          <input
+            required
+            value={pmInstructions}
+            onChange={(e) => setPmInstructions(e.target.value)}
+            placeholder="Instructions shown to users when funding wallet"
+            className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            {editingMethod ? 'Update Method' : 'Add Method'}
+          </button>
+        </div>
+
+        <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800 pt-3">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <th className="py-2 pr-3">Method</th>
+                <th className="py-2 pr-3">Account</th>
+                <th className="py-2 pr-3 text-right">Limits</th>
+                <th className="py-2 pr-3">Status</th>
+                <th className="py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {paymentMethods.map((pm) => (
+                <tr key={pm.id}>
+                  <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{pm.name}</td>
+                  <td className="py-2.5 pr-3 font-mono text-[11px]">
+                    {pm.accountName} · {pm.accountDetails}
+                  </td>
+                  <td className="py-2.5 pr-3 text-right font-mono tabular-nums">
+                    ₱{Number(pm.minAmount).toLocaleString()}–₱{Number(pm.maxAmount).toLocaleString()}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    <button type="button" onClick={() => void toggleMethod(pm)}>
+                      <StatusText status={pm.isActive ? 'Active' : 'Suspended'} />
+                    </button>
+                  </td>
+                  <td className="py-2.5 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => startEditMethod(pm)}
+                      className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteMethod(pm.id)}
+                      className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+interface AdminTicketsTabProps {
+  tickets: TicketItem[];
+  onRefresh: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AdminTicketsTab({ tickets, onRefresh, onNotify }: AdminTicketsTabProps) {
+  const [filter, setFilter] = useState('All');
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [reply, setReply] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const visible = tickets.filter((t) => filter === 'All' || t.status === filter);
+  const active = visible.find((t) => t.id === selectedId) ?? visible[0] ?? null;
+
+  async function sendReply(e: FormEvent) {
+    e.preventDefault();
+    if (!active || !reply.trim()) return;
+    setSending(true);
+    try {
+      await apiRequest(`/api/tickets/${active.id}/reply`, {
+        method: 'POST',
+        body: JSON.stringify({ message: reply.trim() }),
+      });
+      setReply('');
+      onNotify(`Reply sent to ticket #${active.id}.`);
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to send reply.', true);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function updateTicket(id: number, payload: { status?: string; priority?: string }) {
+    await apiRequest(`/api/admin/tickets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-1">
+        {['All', 'Open', 'Answered', 'Closed'].map((st) => (
+          <button
+            key={st}
+            type="button"
+            onClick={() => setFilter(st)}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+              filter === st
+                ? 'bg-slate-900 text-white dark:bg-blue-600'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            {st}
+          </button>
+        ))}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[420px]">
+        <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
+          {visible.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">No tickets found.</div>
+          ) : (
+            visible.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSelectedId(t.id)}
+                className={`w-full text-left p-4 ${
+                  active?.id === t.id
+                    ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono text-slate-500">#{t.id}</span>
+                  <StatusText status={t.status} />
+                </div>
+                <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {t.subject}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {t.userName} · {t.priority}
+                </p>
+              </button>
+            ))
+          )}
+        </div>
+
+        <div className="md:col-span-8 flex flex-col">
+          {active ? (
+            <>
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {active.subject}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {active.userName} ({active.userEmail}) · {active.category}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <select
+                    value={active.priority}
+                    onChange={(e) => void updateTicket(active.id, { priority: e.target.value })}
+                    className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
+                  >
+                    <option>Low</option>
+                    <option>Normal</option>
+                    <option>High</option>
+                  </select>
+                  <select
+                    value={active.status}
+                    onChange={(e) => void updateTicket(active.id, { status: e.target.value })}
+                    className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
+                  >
+                    <option>Open</option>
+                    <option>Answered</option>
+                    <option>Closed</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex-1 p-4 space-y-3 max-h-80 overflow-y-auto">
+                {active.messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`rounded-lg p-3 text-xs ${
+                      m.senderRole === 'admin'
+                        ? 'bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50'
+                        : 'bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex justify-between text-slate-500 mb-1">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {m.senderName} ({m.senderRole})
+                      </span>
+                      <span className="font-mono">
+                        {new Date(m.createdAt).toLocaleString('en-PH', {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.message}</p>
+                  </div>
+                ))}
+              </div>
+              <form
+                onSubmit={sendReply}
+                className="border-t border-slate-200 dark:border-slate-800 p-3 flex gap-2"
+              >
+                <input
+                  value={reply}
+                  onChange={(e) => setReply(e.target.value)}
+                  placeholder="Write administrator reply..."
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !reply.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white"
+                >
+                  {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  <span>Reply</span>
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
+              Select a ticket to read and respond.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface AdminAnnouncementsTabProps {
+  announcements: AnnouncementItem[];
+  onRefresh: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AdminAnnouncementsTab({
+  announcements,
+  onRefresh,
+  onNotify,
+}: AdminAnnouncementsTabProps) {
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState('Service Update');
+  const [body, setBody] = useState('');
+
+  async function handleCreate(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/admin/announcements', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: title.trim(),
+          category: category.trim(),
+          body: body.trim(),
+          isPublished: true,
+        }),
+      });
+      setTitle('');
+      setBody('');
+      onNotify('Announcement published.');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to publish announcement.', true);
+    }
+  }
+
+  async function togglePublish(ann: AnnouncementItem) {
+    await apiRequest(`/api/admin/announcements/${ann.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isPublished: !(ann.isPublished ?? true) }),
+    });
+    onRefresh();
+  }
+
+  async function deleteAnn(id: number) {
+    await apiRequest(`/api/admin/announcements/${id}`, { method: 'DELETE' });
+    onNotify('Announcement deleted.');
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-5">
+      <form
+        onSubmit={handleCreate}
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
+      >
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+          <Plus className="h-4 w-4 text-blue-600" />
+          <span>Publish Panel Announcement</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <input
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Headline"
+            className="sm:col-span-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          />
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          >
+            <option>Service Update</option>
+            <option>Payments</option>
+            <option>API Update</option>
+            <option>Promo</option>
+            <option>Maintenance</option>
+          </select>
+          <textarea
+            rows={2}
+            required
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Details visible on landing page and member dashboard..."
+            className="sm:col-span-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+          />
+        </div>
+        <button
+          type="submit"
+          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+        >
+          Publish Notice
+        </button>
+      </form>
+
+      <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        {announcements.map((a) => (
+          <div key={a.id} className="p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <div className="text-xs text-blue-600 dark:text-blue-400 font-medium">
+                {a.category} · {(a.isPublished ?? true) ? 'Published' : 'Hidden'}
+              </div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">{a.title}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{a.body}</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 text-xs">
+              <button
+                type="button"
+                onClick={() => void togglePublish(a)}
+                className="rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 font-medium"
+              >
+                {(a.isPublished ?? true) ? 'Hide' : 'Publish'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteAnn(a.id)}
+                className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface AdminSettingsTabProps {
+  settings: SiteSettings;
+  onUpdated: (next: SiteSettings) => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSettingsTabProps) {
+  const [siteName, setSiteName] = useState(settings.siteName);
+  const [siteTagline, setSiteTagline] = useState(settings.siteTagline);
+  const [supportEmail, setSupportEmail] = useState(settings.supportEmail);
+  const [allowRegistration, setAllowRegistration] = useState(settings.allowRegistration);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setSiteName(settings.siteName);
+    setSiteTagline(settings.siteTagline);
+    setSupportEmail(settings.supportEmail);
+    setAllowRegistration(settings.allowRegistration);
+  }, [settings.siteName, settings.siteTagline, settings.supportEmail, settings.allowRegistration]);
+
+  async function handleSave(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await apiRequest<{ settings: SiteSettings }>('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          siteName: siteName.trim(),
+          siteTagline: siteTagline.trim(),
+          supportEmail: supportEmail.trim(),
+          allowRegistration,
+        }),
+      });
+      onUpdated(res.settings);
+      onNotify(`Website & app branding updated to "${res.settings.siteName}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save site settings.', true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+          Website & App Branding
+        </h3>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Changes apply immediately across the landing page, sign-in dialog, sidebar, mobile app header, and browser tab title.
+        </p>
+      </div>
+
+      <form
+        onSubmit={handleSave}
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs"
+      >
+        <div>
+          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            Website / App Name
+          </label>
+          <input
+            required
+            minLength={2}
+            maxLength={60}
+            value={siteName}
+            onChange={(e) => setSiteName(e.target.value)}
+            placeholder="e.g. PROBOOSTPH"
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        <div>
+          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            Tagline / Subtitle
+          </label>
+          <input
+            required
+            minLength={2}
+            maxLength={120}
+            value={siteTagline}
+            onChange={(e) => setSiteTagline(e.target.value)}
+            placeholder="Social Media Marketing Panel"
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        <div>
+          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            Support Email
+          </label>
+          <input
+            type="email"
+            maxLength={160}
+            value={supportEmail}
+            onChange={(e) => setSupportEmail(e.target.value)}
+            placeholder="support@yourdomain.com"
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        <label className="flex items-start gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowRegistration}
+            onChange={(e) => setAllowRegistration(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+          />
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-white">
+              Allow New Account Registration (Instant Login — No Email OTP)
+            </p>
+            <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+              When enabled, newly registered users skip email verification / OTP and are signed in automatically straight to their dashboard.
+            </p>
+          </div>
+        </label>
+
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-4">
+          <span className="text-slate-500 dark:text-slate-400">Live Header Preview</span>
+          <span className="font-display text-sm font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+            {siteName.trim() || 'PROBOOSTPH'}
+          </span>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            <span>Save Branding & Settings</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
