@@ -1448,5 +1448,273 @@ adminRouter.post('/providers/:id/import-services', async (req, res) => {
   }
 });
 
-// Keep unused import lint-free if needed later
-void inArray;
+const bulkServiceActionSchema = z.object({
+  serviceIds: z.array(z.number().int().positive()).min(1).max(2500),
+  action: z.enum(['enable', 'disable', 'delete', 'move_category']),
+  categoryId: z.number().int().positive().optional(),
+});
+
+adminRouter.post('/services/bulk-action', async (req, res) => {
+  const parsed = bulkServiceActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk action payload.' });
+    return;
+  }
+
+  const { serviceIds, action, categoryId } = parsed.data;
+  try {
+    if (action === 'enable' || action === 'disable') {
+      const updated = await db
+        .update(services)
+        .set({ isActive: action === 'enable' })
+        .where(inArray(services.id, serviceIds))
+        .returning({ id: services.id });
+      res.json({ updatedCount: updated.length, skippedCount: 0 });
+      return;
+    }
+
+    if (action === 'move_category') {
+      if (!categoryId) {
+        res.status(400).json({ error: 'Select a target category.' });
+        return;
+      }
+      const [cat] = await db
+        .select()
+        .from(serviceCategories)
+        .where(eq(serviceCategories.id, categoryId))
+        .limit(1);
+      if (!cat) {
+        res.status(404).json({ error: 'Target category not found.' });
+        return;
+      }
+      const updated = await db
+        .update(services)
+        .set({ categoryId: cat.id, platform: cat.platform })
+        .where(inArray(services.id, serviceIds))
+        .returning({ id: services.id });
+      res.json({ updatedCount: updated.length, skippedCount: 0 });
+      return;
+    }
+
+    // delete — skip services referenced by existing orders
+    const orderedRows = await db
+      .select({ serviceId: orders.serviceId })
+      .from(orders)
+      .where(inArray(orders.serviceId, serviceIds));
+    const protectedIds = new Set(orderedRows.map((r) => r.serviceId));
+    const deletableIds = serviceIds.filter((id) => !protectedIds.has(id));
+
+    if (deletableIds.length === 0) {
+      res.json({ updatedCount: 0, skippedCount: serviceIds.length });
+      return;
+    }
+
+    const deleted = await db
+      .delete(services)
+      .where(inArray(services.id, deletableIds))
+      .returning({ id: services.id });
+    res.json({ updatedCount: deleted.length, skippedCount: protectedIds.size });
+  } catch (error) {
+    console.error('POST /api/admin/services/bulk-action failed:', error);
+    res.status(500).json({ error: 'Bulk service operation failed.' });
+  }
+});
+
+// Maintenance Tool 1: Auto-categorize services dumped into "General" by inferred platform
+adminRouter.post('/tools/auto-categorize-general', async (_req, res) => {
+  try {
+    const result = await db.transaction(async (tx) => {
+      const allCats = await tx
+        .select()
+        .from(serviceCategories)
+        .orderBy(asc(serviceCategories.sortOrder));
+      const generalCat = allCats.find((c) => c.name.trim().toLowerCase() === 'general');
+      if (!generalCat) {
+        return { movedCount: 0, createdCategories: 0 };
+      }
+
+      const generalSvcs = await tx
+        .select({ id: services.id, name: services.name })
+        .from(services)
+        .where(eq(services.categoryId, generalCat.id));
+
+      if (generalSvcs.length === 0) {
+        return { movedCount: 0, createdCategories: 0 };
+      }
+
+      const byPlatformIds = new Map<string, number[]>();
+      for (const svc of generalSvcs) {
+        const plat = inferPlatformFromName(svc.name);
+        if (plat === 'Other') continue;
+        const arr = byPlatformIds.get(plat) ?? [];
+        arr.push(svc.id);
+        byPlatformIds.set(plat, arr);
+      }
+
+      const catByName = new Map(allCats.map((c) => [c.name.trim().toLowerCase(), c]));
+      let maxSort = allCats.reduce((acc, c) => Math.max(acc, c.sortOrder), 0);
+      let createdCategories = 0;
+      let movedCount = 0;
+
+      for (const [plat, ids] of byPlatformIds.entries()) {
+        const catName = `${plat} Services`;
+        const catKey = catName.toLowerCase();
+        let targetCat =
+          catByName.get(catKey) ??
+          allCats.find((c) => c.id !== generalCat.id && c.platform.toLowerCase() === plat.toLowerCase());
+
+        if (!targetCat) {
+          maxSort += 1;
+          const [created] = await tx
+            .insert(serviceCategories)
+            .values({
+              name: catName,
+              platform: plat,
+              sortOrder: maxSort,
+              isActive: true,
+            })
+            .onConflictDoNothing()
+            .returning();
+          if (created) {
+            targetCat = created;
+            createdCategories += 1;
+            catByName.set(catKey, created);
+            allCats.push(created);
+          } else {
+            const [found] = await tx
+              .select()
+              .from(serviceCategories)
+              .where(eq(serviceCategories.name, catName))
+              .limit(1);
+            targetCat = found;
+          }
+        }
+
+        if (!targetCat) continue;
+
+        // Chunk updates in batches of 500 to keep SQL param counts fast
+        for (let i = 0; i < ids.length; i += 500) {
+          const chunk = ids.slice(i, i + 500);
+          await tx
+            .update(services)
+            .set({ categoryId: targetCat.id, platform: plat })
+            .where(inArray(services.id, chunk));
+          movedCount += chunk.length;
+        }
+      }
+
+      return { movedCount, createdCategories };
+    });
+
+    res.json(result);
+  } catch (error) {
+    console.error('POST /api/admin/tools/auto-categorize-general failed:', error);
+    res.status(500).json({ error: 'Unable to auto-categorize General services.' });
+  }
+});
+
+// Maintenance Tool 2: Purge expired / already-used password reset tokens
+adminRouter.post('/tools/purge-reset-tokens', async (_req, res) => {
+  try {
+    const deleted = await db
+      .delete(passwordResetTokens)
+      .where(
+        sql`${passwordResetTokens.usedAt} IS NOT NULL OR ${passwordResetTokens.expiresAt} < NOW()`,
+      )
+      .returning({ id: passwordResetTokens.id });
+    res.json({ purgedCount: deleted.length });
+  } catch (error) {
+    console.error('POST /api/admin/tools/purge-reset-tokens failed:', error);
+    res.status(500).json({ error: 'Unable to purge expired reset tokens.' });
+  }
+});
+
+// Maintenance Tool 3: Delete empty categories (0 services)
+adminRouter.post('/tools/delete-empty-categories', async (_req, res) => {
+  try {
+    const usedRows = await db
+      .selectDistinct({ categoryId: services.categoryId })
+      .from(services);
+    const usedIds = new Set(usedRows.map((r) => r.categoryId));
+    const allCats = await db.select({ id: serviceCategories.id }).from(serviceCategories);
+    const emptyIds = allCats.map((c) => c.id).filter((id) => !usedIds.has(id));
+
+    if (emptyIds.length === 0) {
+      res.json({ deletedCount: 0 });
+      return;
+    }
+
+    const deleted = await db
+      .delete(serviceCategories)
+      .where(inArray(serviceCategories.id, emptyIds))
+      .returning({ id: serviceCategories.id });
+    res.json({ deletedCount: deleted.length });
+  } catch (error) {
+    console.error('POST /api/admin/tools/delete-empty-categories failed:', error);
+    res.status(500).json({ error: 'Unable to delete empty categories.' });
+  }
+});
+
+// Maintenance Tool 4: Disable broken services (rate <= 0 or minQty > maxQty)
+adminRouter.post('/tools/disable-invalid-services', async (_req, res) => {
+  try {
+    const disabled = await db
+      .update(services)
+      .set({ isActive: false })
+      .where(
+        sql`${services.isActive} = true AND (${services.ratePer1000} <= 0 OR ${services.minQty} > ${services.maxQty})`,
+      )
+      .returning({ id: services.id });
+    res.json({ disabledCount: disabled.length });
+  } catch (error) {
+    console.error('POST /api/admin/tools/disable-invalid-services failed:', error);
+    res.status(500).json({ error: 'Unable to disable invalid services.' });
+  }
+});
+
+// Maintenance Tool 5: Disable duplicate services (same provider + name + category, keeps lowest ID)
+adminRouter.post('/tools/disable-duplicate-services', async (_req, res) => {
+  try {
+    const allSvcs = await db
+      .select({
+        id: services.id,
+        categoryId: services.categoryId,
+        providerName: services.providerName,
+        name: services.name,
+        isActive: services.isActive,
+      })
+      .from(services)
+      .orderBy(asc(services.id));
+
+    const seen = new Set<string>();
+    const dupIds: number[] = [];
+    for (const s of allSvcs) {
+      if (!s.isActive) continue;
+      const key = `${s.providerName.trim().toLowerCase()}|${s.categoryId}|${s.name.trim().toLowerCase()}`;
+      if (seen.has(key)) dupIds.push(s.id);
+      else seen.add(key);
+    }
+
+    if (dupIds.length === 0) {
+      res.json({ disabledCount: 0 });
+      return;
+    }
+
+    let disabledCount = 0;
+    for (let i = 0; i < dupIds.length; i += 500) {
+      const chunk = dupIds.slice(i, i + 500);
+      const rows = await db
+        .update(services)
+        .set({ isActive: false })
+        .where(inArray(services.id, chunk))
+        .returning({ id: services.id });
+      disabledCount += rows.length;
+    }
+
+    res.json({ disabledCount });
+  } catch (error) {
+    console.error('POST /api/admin/tools/disable-duplicate-services failed:', error);
+    res.status(500).json({ error: 'Unable to scan duplicate services.' });
+  }
+});
+

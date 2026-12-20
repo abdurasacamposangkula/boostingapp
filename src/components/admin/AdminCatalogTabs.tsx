@@ -13,8 +13,12 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  CheckSquare,
+  Square,
+  Download,
 } from 'lucide-react';
 import { apiRequest, formatRate } from '../../lib/api-client.ts';
+import { downloadCsv } from '../../lib/csv-export.ts';
 import { StatusText } from '../StatusText.tsx';
 import type { ServiceCategory, ServiceItem } from '../../types.ts';
 
@@ -70,6 +74,11 @@ export function AdminServicesTab({
   const [bulkMode, setBulkMode] = useState<'percent' | 'fixed'>('percent');
   const [bulkAmount, setBulkAmount] = useState('10');
   const [runningBulk, setRunningBulk] = useState(false);
+
+  // Multi-select Bulk Actions
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [moveCategoryId, setMoveCategoryId] = useState<string>(String(categories[0]?.id ?? ''));
+  const [runningBulkAction, setRunningBulkAction] = useState(false);
 
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
   const platforms = useMemo(
@@ -284,6 +293,70 @@ export function AdminServicesTab({
     }
   }
 
+  async function runBulkAction(action: 'enable' | 'disable' | 'delete' | 'move_category') {
+    if (selectedIds.size === 0) return;
+    setRunningBulkAction(true);
+    try {
+      const payload: {
+        serviceIds: number[];
+        action: 'enable' | 'disable' | 'delete' | 'move_category';
+        categoryId?: number;
+      } = {
+        serviceIds: Array.from(selectedIds).slice(0, 2500),
+        action,
+      };
+      if (action === 'move_category') {
+        payload.categoryId = Number(moveCategoryId);
+      }
+      const res = await apiRequest<{ updatedCount: number; skippedCount: number }>(
+        '/api/admin/services/bulk-action',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      const verb =
+        action === 'enable'
+          ? 'enabled'
+          : action === 'disable'
+            ? 'disabled'
+            : action === 'delete'
+              ? 'deleted'
+              : 'moved';
+      const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} skipped because orders exist)` : '';
+      onNotify(`${res.updatedCount.toLocaleString()} service(s) ${verb}${skipNote}.`);
+      setSelectedIds(new Set());
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Bulk action failed.', true);
+    } finally {
+      setRunningBulkAction(false);
+    }
+  }
+
+  function exportServicesCsv() {
+    downloadCsv(
+      `services-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID', 'Name', 'Category', 'Platform', 'Provider', 'Rate PHP / 1k', 'Min Qty', 'Max Qty', 'Type', 'Active'],
+      filtered.map((s) => [
+        s.id,
+        s.name,
+        catMap.get(s.categoryId) ?? '',
+        s.platform,
+        s.providerName,
+        s.ratePer1000,
+        s.minQty,
+        s.maxQty,
+        s.serviceType,
+        s.isActive ? 'Yes' : 'No',
+      ]),
+    );
+    onNotify(`Exported ${filtered.length.toLocaleString()} service(s) to CSV.`);
+  }
+
+  const allPageSelected =
+    pageItems.length > 0 && pageItems.every((s) => selectedIds.has(s.id));
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -321,7 +394,16 @@ export function AdminServicesTab({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={exportServicesCsv}
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>CSV</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowBulk((v) => !v)}
@@ -340,6 +422,82 @@ export function AdminServicesTab({
           </button>
         </div>
       </div>
+
+      {/* Multi-Select Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="ios-glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {selectedIds.size.toLocaleString()} selected
+            </span>
+            {filtered.length > pageItems.length && selectedIds.size < Math.min(filtered.length, 2500) && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set(filtered.slice(0, 2500).map((s) => s.id)))}
+                className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
+              >
+                Select all {Math.min(filtered.length, 2500).toLocaleString()} matching
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-slate-500 hover:underline"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={runningBulkAction}
+              onClick={() => void runBulkAction('enable')}
+              className="rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              disabled={runningBulkAction}
+              onClick={() => void runBulkAction('disable')}
+              className="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"
+            >
+              Disable
+            </button>
+            <div className="flex items-center gap-1">
+              <select
+                value={moveCategoryId}
+                onChange={(e) => setMoveCategoryId(e.target.value)}
+                aria-label="Target category"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 max-w-[160px]"
+              >
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={runningBulkAction || !moveCategoryId}
+                onClick={() => void runBulkAction('move_category')}
+                className="rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"
+              >
+                Move
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={runningBulkAction}
+              onClick={() => void runBulkAction('delete')}
+              className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bulk Price Adjustment Panel */}
       {showBulk && (
@@ -440,6 +598,29 @@ export function AdminServicesTab({
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+              <th className="py-3 px-3 w-10">
+                <button
+                  type="button"
+                  aria-label="Select visible services"
+                  onClick={() => {
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      if (allPageSelected) {
+                        for (const s of pageItems) next.delete(s.id);
+                      } else {
+                        for (const s of pageItems) next.add(s.id);
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  {allPageSelected ? (
+                    <CheckSquare className="h-4 w-4 text-blue-600" />
+                  ) : (
+                    <Square className="h-4 w-4 text-slate-400" />
+                  )}
+                </button>
+              </th>
               <th className="py-3 px-4">ID</th>
               <th className="py-3 px-4">Service</th>
               <th className="py-3 px-4">Category</th>
@@ -453,13 +634,40 @@ export function AdminServicesTab({
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
             {pageItems.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-10 text-center text-slate-500">
+                <td colSpan={9} className="py-10 text-center text-slate-500">
                   No services match your filter.
                 </td>
               </tr>
             ) : (
               pageItems.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                <tr
+                  key={s.id}
+                  className={
+                    selectedIds.has(s.id)
+                      ? 'bg-blue-50/50 dark:bg-blue-950/20'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }
+                >
+                  <td className="py-3 px-3">
+                    <button
+                      type="button"
+                      aria-label={`Select service ${s.id}`}
+                      onClick={() => {
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(s.id)) next.delete(s.id);
+                          else next.add(s.id);
+                          return next;
+                        });
+                      }}
+                    >
+                      {selectedIds.has(s.id) ? (
+                        <CheckSquare className="h-4 w-4 text-blue-600" />
+                      ) : (
+                        <Square className="h-4 w-4 text-slate-400" />
+                      )}
+                    </button>
+                  </td>
                   <td className="py-3 px-4 font-mono tabular-nums text-slate-500">#{s.id}</td>
                   <td className="py-3 px-4 max-w-[260px]">
                     <div className="font-medium text-slate-900 dark:text-white truncate">{s.name}</div>

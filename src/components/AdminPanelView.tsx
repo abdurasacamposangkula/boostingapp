@@ -23,8 +23,23 @@ import {
   UserX,
   KeyRound,
   Copy,
+  Menu,
+  BarChart3,
+  ListOrdered,
+  ShoppingBag,
+  FolderTree,
+  CloudDownload,
+  Wallet,
+  Users,
+  MessageSquare,
+  Megaphone,
+  Settings,
+  Download,
+  ReceiptText,
+  Wrench,
 } from 'lucide-react';
 import { apiRequest, formatPHP } from '../lib/api-client.ts';
+import { downloadCsv } from '../lib/csv-export.ts';
 import { StatusText } from './StatusText.tsx';
 import { AdminCategoriesTab, AdminServicesTab } from './admin/AdminCatalogTabs.tsx';
 import { AdminProviderFetcherTab } from './admin/AdminProviderFetcherTab.tsx';
@@ -34,6 +49,7 @@ import {
   AdminSettingsTab,
   AdminTicketsTab,
 } from './admin/AdminOperationsTabs.tsx';
+import { AdminToolsTab, AdminTransactionsTab } from './admin/AdminExtraTabs.tsx';
 import type { AdminOverviewResponse, OrderItem, SiteSettings, UserProfile } from '../types.ts';
 
 interface AdminPanelViewProps {
@@ -51,9 +67,11 @@ type AdminTab =
   | 'categories'
   | 'providers'
   | 'deposits'
+  | 'transactions'
   | 'users'
   | 'tickets'
   | 'announcements'
+  | 'tools'
   | 'settings';
 
 export function AdminPanelView({
@@ -64,6 +82,7 @@ export function AdminPanelView({
   onRefresh,
 }: AdminPanelViewProps) {
   const [tab, setTab] = useState<AdminTab>('analytics');
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
   // Orders manager state
@@ -253,38 +272,54 @@ export function AdminPanelView({
 
   const m = overview.metrics;
 
-  const tabs: Array<{ id: AdminTab; label: string }> = [
-    { id: 'analytics', label: 'Analytics' },
-    { id: 'orders', label: `Orders (${m.pendingOrders})` },
-    { id: 'services', label: `Services (${m.totalServices})` },
-    { id: 'categories', label: `Categories (${m.totalCategories})` },
-    { id: 'providers', label: 'API Providers' },
-    { id: 'deposits', label: `Deposits (${m.pendingDeposits})` },
-    { id: 'users', label: `Users (${m.totalUsers})` },
-    { id: 'tickets', label: `Tickets (${m.openTickets})` },
-    { id: 'announcements', label: 'Notices' },
-    { id: 'settings', label: 'Settings' },
+  const tabs: Array<{
+    id: AdminTab;
+    label: string;
+    badge?: number;
+    icon: typeof BarChart3;
+  }> = [
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'orders', label: 'Orders', badge: m.pendingOrders, icon: ListOrdered },
+    { id: 'services', label: 'Services', badge: m.totalServices, icon: ShoppingBag },
+    { id: 'categories', label: 'Categories', badge: m.totalCategories, icon: FolderTree },
+    { id: 'providers', label: 'API Providers', icon: CloudDownload },
+    { id: 'deposits', label: 'Deposits', badge: m.pendingDeposits, icon: Wallet },
+    { id: 'transactions', label: 'Ledger', badge: overview.transactions.length, icon: ReceiptText },
+    { id: 'users', label: 'Users', badge: m.totalUsers, icon: Users },
+    { id: 'tickets', label: 'Tickets', badge: m.openTickets, icon: MessageSquare },
+    { id: 'announcements', label: 'Notices', icon: Megaphone },
+    { id: 'tools', label: 'Cleanup Tools', icon: Wrench },
+    { id: 'settings', label: 'Settings', icon: Settings },
   ];
+
+  const activeTabItem = tabs.find((t) => t.id === tab) ?? tabs[0]!;
+  const ActiveTabIcon = activeTabItem.icon;
 
   return (
     <div className="space-y-5">
-      {/* iPhone 18 Segmented Glass Tab Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="ios-glass-card no-scrollbar flex items-center gap-1 overflow-x-auto rounded-2xl p-1.5 max-w-full">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`ios-press rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                tab === t.id
-                  ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/10'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+      {/* Admin Panel Header Bar with Hamburger Menu Button */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setAdminMenuOpen(true)}
+            aria-label="Open admin sections menu"
+            aria-expanded={adminMenuOpen}
+            className="ios-glass-card ios-press inline-flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white shrink-0"
+          >
+            <Menu className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="truncate">{activeTabItem.label}</span>
+            {typeof activeTabItem.badge === 'number' && (
+              <span className="rounded-full bg-slate-900/10 dark:bg-white/10 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                {activeTabItem.badge.toLocaleString()}
+              </span>
+            )}
+          </button>
+
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+            <ActiveTabIcon className="h-3.5 w-3.5 shrink-0" />
+            <span>Tap menu to switch admin section</span>
+          </span>
         </div>
 
         <button
@@ -296,6 +331,77 @@ export function AdminPanelView({
           <span>Refresh</span>
         </button>
       </div>
+
+      {/* Liquid Glass Admin Sections Slide-Over Drawer */}
+      {adminMenuOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm"
+            onClick={() => setAdminMenuOpen(false)}
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Admin sections"
+            className="relative z-10 flex w-72 max-w-[85vw] flex-col ios-glass-chrome border-r shadow-2xl"
+          >
+            <div className="flex h-16 items-center justify-between px-5 border-b border-slate-200/60 dark:border-white/10">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Admin Menu</h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {tabs.length} management sections
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close admin menu"
+                onClick={() => setAdminMenuOpen(false)}
+                className="ios-press rounded-full p-1.5 text-slate-500 hover:bg-slate-900/5 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {tabs.map((t) => {
+                const Icon = t.icon;
+                const isActive = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(t.id);
+                      setAdminMenuOpen(false);
+                    }}
+                    className={`ios-press flex w-full items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{t.label}</span>
+                    </span>
+                    {typeof t.badge === 'number' && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-900/8 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {t.badge.toLocaleString()}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
 
       {/* Floating iOS Notification Banner */}
       {feedback && (
@@ -480,6 +586,35 @@ export function AdminPanelView({
                 <option value="Canceled">Canceled</option>
                 <option value="Refill">Refill Requested</option>
               </select>
+              <button
+                type="button"
+                disabled={filteredOrders.length === 0}
+                onClick={() => {
+                  downloadCsv(
+                    `orders-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ['ID', 'Date', 'User', 'Email', 'Service', 'Platform', 'Link', 'Start', 'Qty', 'Remains', 'Charge PHP', 'Status'],
+                    filteredOrders.map((o) => [
+                      o.id,
+                      o.createdAt,
+                      o.userName ?? '',
+                      o.userEmail ?? '',
+                      o.serviceName,
+                      o.platform,
+                      o.link,
+                      o.startCount,
+                      o.quantity,
+                      o.remains,
+                      o.charge,
+                      o.status,
+                    ]),
+                  );
+                  notify(`Exported ${filteredOrders.length.toLocaleString()} order(s) to CSV.`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </button>
             </div>
 
             {selectedOrderIds.size > 0 && (
@@ -655,25 +790,57 @@ export function AdminPanelView({
       {/* 7. Users Manager */}
       {tab === 'users' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-60">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search name, email, ID..."
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-8 pr-3 text-xs"
-              />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-60">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search name, email, ID..."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <select
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+              >
+                <option value="All">All Roles</option>
+                <option value="user">Members</option>
+                <option value="admin">Admins</option>
+              </select>
             </div>
-            <select
-              value={userRoleFilter}
-              onChange={(e) => setUserRoleFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-            >
-              <option value="All">All Roles</option>
-              <option value="user">Members</option>
-              <option value="admin">Admins</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="ios-glass-card rounded-full px-3 py-1.5 font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                Wallet Liability: {formatPHP(overview.users.reduce((acc, u) => acc + (Number(u.balance) || 0), 0))}
+              </span>
+              <button
+                type="button"
+                disabled={filteredUsers.length === 0}
+                onClick={() => {
+                  downloadCsv(
+                    `users-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ['ID', 'Name', 'Email', 'Role', 'Status', 'Balance PHP', 'Total Spent PHP', 'Joined'],
+                    filteredUsers.map((u) => [
+                      u.id,
+                      u.name,
+                      u.email,
+                      u.role,
+                      u.status,
+                      u.balance,
+                      u.totalSpent,
+                      u.createdAt,
+                    ]),
+                  );
+                  notify(`Exported ${filteredUsers.length.toLocaleString()} user(s) to CSV.`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
           </div>
 
           {adjustUser && (
@@ -855,6 +1022,24 @@ export function AdminPanelView({
       {tab === 'announcements' && (
         <AdminAnnouncementsTab
           announcements={overview.announcements}
+          onRefresh={onRefresh}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 9b. Full Transactions Ledger */}
+      {tab === 'transactions' && (
+        <AdminTransactionsTab
+          transactions={overview.transactions}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 9c. System Cleanup & Maintenance Tools */}
+      {tab === 'tools' && (
+        <AdminToolsTab
+          categories={overview.categories}
+          services={overview.services}
           onRefresh={onRefresh}
           onNotify={notify}
         />
