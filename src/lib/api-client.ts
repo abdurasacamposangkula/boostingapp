@@ -132,6 +132,28 @@ export async function apiRequest<T = unknown>(
     throw new Error(message);
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  if (!isJson || payload === null) {
+    const contentType = response.headers.get('content-type') ?? '';
+    const isNativeApp =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'capacitor:' ||
+        Boolean(
+          (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
+        ));
+    if (contentType.includes('text/html') || !isJson) {
+      throw new Error(
+        isNativeApp && !API_BASE
+          ? 'This mobile app build has no API server URL configured. Set the VITE_API_BASE_URL secret to your live server URL and rebuild the APK.'
+          : 'Unable to reach the API server (received a web page instead of JSON). Please verify the backend is running and VITE_API_BASE_URL is set properly.',
+      );
+    }
+    throw new Error('The server returned an empty response. Please try again.');
+  }
+
   return payload as T;
 }
 

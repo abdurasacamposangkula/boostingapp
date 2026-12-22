@@ -66,19 +66,22 @@ export function AuthModal({
     setSubmitting(true);
     try {
       if (mode === 'forgot') {
-        const res = await apiRequest<{ ok: boolean; message: string }>(
+        const res = await apiRequest<{ ok?: boolean; message?: string } | null>(
           '/api/auth/forgot-password',
           {
             method: 'POST',
             body: JSON.stringify({ email }),
           },
         );
-        setNotice(res.message);
+        setNotice(
+          res?.message ||
+            'If an account exists for this email, a password reset link has been sent.',
+        );
         return;
       }
 
       if (mode === 'reset') {
-        const res = await apiRequest<{ ok: boolean; message: string }>(
+        const res = await apiRequest<{ ok?: boolean; message?: string } | null>(
           '/api/auth/reset-password',
           {
             method: 'POST',
@@ -92,21 +95,31 @@ export function AuthModal({
         setConfirmPassword('');
         setResetToken('');
         setMode('login');
-        setNotice(res.message);
+        setNotice(
+          res?.message ||
+            'Your password has been updated. Please sign in with your new password.',
+        );
         return;
       }
 
       const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body = mode === 'register' ? { name, email, password } : { email, password };
-      const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
+      const res = await apiRequest<{ token?: string; user?: UserProfile } | null>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
+      if (!res?.token || !res?.user) {
+        throw new Error('Unexpected response from server. Please try again.');
+      }
       setSessionToken(res.token);
       onAuthenticated(res.user);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed. Please try again.');
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Request failed. Please try again.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -119,12 +132,15 @@ export function AuthModal({
     try {
       setSessionToken(null);
       await signInWithGoogle();
-      const me = await apiRequest<{ user: UserProfile }>('/api/me');
+      const me = await apiRequest<{ user?: UserProfile } | null>('/api/me');
+      if (!me?.user) {
+        throw new Error('Unable to load your account profile. Please try again.');
+      }
       onAuthenticated(me.user);
       onClose();
     } catch (err) {
       setError(
-        err instanceof Error
+        err instanceof Error && err.message
           ? err.message
           : 'Google sign-in could not be completed. Please try again.',
       );

@@ -1021,6 +1021,11 @@ app.post('/api/v2', async (req, res) => {
 // ---------- Admin Routes (RBAC Protected) ----------
 app.use('/api/admin', adminRouter);
 
+// Unknown API routes always return JSON 404 instead of SPA index.html
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
 // ---------- Frontend Serving (Vite Dev Middleware / Static Prod Build) ----------
 async function startServer() {
   const isProd = process.env['NODE_ENV'] === 'production';
