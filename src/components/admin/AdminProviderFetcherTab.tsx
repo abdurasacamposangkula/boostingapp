@@ -9,6 +9,9 @@ import {
   CheckSquare,
   Square,
   Plus,
+  Eye,
+  EyeOff,
+  KeyRound,
 } from 'lucide-react';
 import { apiRequest, formatRate } from '../../lib/api-client.ts';
 import type { FetchedProviderService, ProviderConfigItem } from '../../types.ts';
@@ -25,16 +28,18 @@ export function AdminProviderFetcherTab({
   onNotify,
 }: AdminProviderFetcherTabProps) {
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [name, setName] = useState('');
+  const [editingKeyHint, setEditingKeyHint] = useState<string | null>(null);
   const [apiUrl, setApiUrl] = useState('');
-  const [apiKeyEnvVar, setApiKeyEnvVar] = useState('UPSTREAM_PROVIDER_KEY');
-  const [currency, setCurrency] = useState<'USD' | 'PHP' | 'EUR'>('USD');
-  const [exchangeRate, setExchangeRate] = useState('58');
+  const [apiKey, setApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [markupPercent, setMarkupPercent] = useState('30');
+  const [currency, setCurrency] = useState<'PHP' | 'USD' | 'EUR'>('PHP');
+  const [exchangeRate, setExchangeRate] = useState('58');
   const [saving, setSaving] = useState(false);
 
   // Live fetcher state
-  const [tempApiKey, setTempApiKey] = useState('');
+  const [oneTimeApiKey, setOneTimeApiKey] = useState('');
+  const [showOneTimeKey, setShowOneTimeKey] = useState(false);
   const [checkingBalanceId, setCheckingBalanceId] = useState<number | null>(null);
   const [providerBalanceMap, setProviderBalanceMap] = useState<Record<number, string>>({});
   const [fetchingId, setFetchingId] = useState<number | null>(null);
@@ -55,56 +60,68 @@ export function AdminProviderFetcherTab({
 
   function resetForm() {
     setEditingId(null);
-    setName('');
+    setEditingKeyHint(null);
     setApiUrl('');
-    setApiKeyEnvVar('UPSTREAM_PROVIDER_KEY');
-    setCurrency('USD');
-    setExchangeRate('58');
+    setApiKey('');
+    setShowApiKey(false);
     setMarkupPercent('30');
+    setCurrency('PHP');
+    setExchangeRate('58');
   }
 
   function startEdit(p: ProviderConfigItem) {
     setEditingId(p.id);
-    setName(p.name);
+    setEditingKeyHint(p.hasApiKey ? (p.apiKeyHint || 'saved') : null);
     setApiUrl(p.apiUrl);
-    setApiKeyEnvVar(p.apiKeyEnvVar);
-    setCurrency((p.currency === 'PHP' || p.currency === 'EUR' ? p.currency : 'USD'));
-    setExchangeRate(String(Number(p.exchangeRate)));
+    setApiKey('');
+    setShowApiKey(false);
+    const curr: 'PHP' | 'USD' | 'EUR' =
+      p.currency === 'USD' || p.currency === 'EUR' ? p.currency : 'PHP';
+    setCurrency(curr);
+    setExchangeRate(String(Number(p.exchangeRate) || (curr === 'EUR' ? 63 : 58)));
     setMarkupPercent(String(Number(p.markupPercent)));
+  }
+
+  function handleCurrencyChange(next: 'PHP' | 'USD' | 'EUR') {
+    setCurrency(next);
+    if (next === 'USD' && Number(exchangeRate) <= 1) setExchangeRate('58');
+    if (next === 'EUR' && Number(exchangeRate) <= 1) setExchangeRate('63');
   }
 
   async function saveProvider(e: FormEvent) {
     e.preventDefault();
-    const cleanedEnvName = apiKeyEnvVar.trim().toUpperCase();
-    if (!/^[A-Z][A-Z0-9_]*$/.test(cleanedEnvName) || (!cleanedEnvName.includes('_') && cleanedEnvName.length >= 24)) {
-      onNotify(
-        'Enter a secret variable name (like UPSTREAM_PROVIDER_KEY), NOT your raw API key. Save the raw key in Settings → Secrets or paste it into the "One-time API key" box below.',
-        true,
-      );
+    const cleanedUrl = apiUrl.trim();
+    const cleanedKey = apiKey.trim();
+
+    if (!cleanedUrl) {
+      onNotify('Enter the Provider URL.', true);
       return;
     }
+
     setSaving(true);
     try {
-      const payload = {
-        name: name.trim(),
-        apiUrl: apiUrl.trim(),
-        apiKeyEnvVar: cleanedEnvName,
+      const payload: Record<string, unknown> = {
+        apiUrl: cleanedUrl,
         currency,
-        exchangeRate: Number(exchangeRate),
-        markupPercent: Number(markupPercent),
+        exchangeRate: currency === 'PHP' ? 1 : Number(exchangeRate) || (currency === 'EUR' ? 63 : 58),
+        markupPercent: Number(markupPercent) || 0,
       };
+      if (cleanedKey) {
+        payload['apiKey'] = cleanedKey;
+      }
+
       if (editingId) {
         await apiRequest(`/api/admin/providers/${editingId}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
-        onNotify(`Provider "${payload.name}" updated.`);
+        onNotify('Provider updated.');
       } else {
         await apiRequest('/api/admin/providers', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        onNotify(`Provider "${payload.name}" added.`);
+        onNotify('Provider saved securely.');
       }
       resetForm();
       onRefresh();
@@ -137,7 +154,7 @@ export function AdminProviderFetcherTab({
         {
           method: 'POST',
           body: JSON.stringify({
-            apiKey: tempApiKey.trim() || undefined,
+            apiKey: oneTimeApiKey.trim() || undefined,
           }),
         },
       );
@@ -162,7 +179,7 @@ export function AdminProviderFetcherTab({
       }>(`/api/admin/providers/${p.id}/fetch-services`, {
         method: 'POST',
         body: JSON.stringify({
-          apiKey: tempApiKey.trim() || undefined,
+          apiKey: oneTimeApiKey.trim() || undefined,
         }),
       });
       setFetchedMeta({
@@ -241,7 +258,10 @@ export function AdminProviderFetcherTab({
             name: safeName.slice(0, 200),
             category: safeCategory.slice(0, 120),
             type: safeType,
-            phpRate: Number.isFinite(override) && override > 0 ? override : Math.max(0.01, s.suggestedPhpRate || 0.01),
+            phpRate:
+              Number.isFinite(override) && override > 0
+                ? override
+                : Math.max(0.01, s.suggestedPhpRate || 0.01),
             min: Math.max(1, Math.floor(s.min || 1)),
             max: Math.max(1, Math.floor(s.max || 10000)),
             refill: s.refill,
@@ -283,7 +303,7 @@ export function AdminProviderFetcherTab({
 
   return (
     <div className="space-y-6">
-      {/* Add / Edit Provider Form */}
+      {/* Simple Add / Edit Provider Form */}
       <form
         onSubmit={saveProvider}
         className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
@@ -291,7 +311,7 @@ export function AdminProviderFetcherTab({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
             <Plus className="h-4 w-4 text-blue-600" />
-            <span>{editingId ? 'Edit Upstream SMM Provider' : 'Add Upstream SMM Provider (API v2)'}</span>
+            <span>{editingId ? 'Edit Provider' : 'Add Provider (API v2)'}</span>
           </div>
           {editingId && (
             <button type="button" onClick={resetForm} className="text-xs text-slate-500 hover:underline">
@@ -300,19 +320,9 @@ export function AdminProviderFetcherTab({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
-            <label className="block text-slate-500 mb-1">Provider Name</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. JustAnotherPanel"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
-            />
-          </div>
-          <div className="lg:col-span-2">
-            <label className="block text-slate-500 mb-1">API v2 Endpoint URL (HTTPS)</label>
+            <label className="block text-slate-500 mb-1">Provider URL</label>
             <input
               type="url"
               required
@@ -322,49 +332,38 @@ export function AdminProviderFetcherTab({
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
             />
           </div>
+
           <div>
             <label className="block text-slate-500 mb-1">
-              Secret Env Name <span className="text-slate-400">(not raw key)</span>
+              Provider API Key <span className="text-slate-400">(optional)</span>
             </label>
-            <input
-              required
-              value={apiKeyEnvVar}
-              onChange={(e) => setApiKeyEnvVar(e.target.value.toUpperCase())}
-              placeholder="UPSTREAM_PROVIDER_KEY"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
-            />
-            <p className="mt-1 text-[11px] text-slate-400">
-              Put the real key in Settings → Secrets under this name, or paste it in the one-time box below.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-slate-500 mb-1">Currency</label>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as 'USD' | 'PHP' | 'EUR')}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2"
-              >
-                <option value="USD">USD</option>
-                <option value="PHP">PHP</option>
-                <option value="EUR">EUR</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-slate-500 mb-1">FX → PHP Rate</label>
+            <div className="relative">
               <input
-                type="number"
-                step="0.01"
-                required
-                value={exchangeRate}
-                onChange={(e) => setExchangeRate(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+                type={showApiKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                autoComplete="new-password"
+                placeholder={
+                  editingId && editingKeyHint
+                    ? `Saved (${editingKeyHint}) — leave blank to keep`
+                    : 'Optional — or paste in One-time box below'
+                }
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3 pr-9 py-2 font-mono"
               />
+              <button
+                type="button"
+                onClick={() => setShowApiKey((v) => !v)}
+                aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
             </div>
           </div>
-          <div className="flex items-end gap-2">
-            <div className="flex-1">
-              <label className="block text-slate-500 mb-1">Auto Markup %</label>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-500 mb-1">Markup %</label>
               <input
                 type="number"
                 step="0.5"
@@ -372,21 +371,54 @@ export function AdminProviderFetcherTab({
                 required
                 value={markupPercent}
                 onChange={(e) => setMarkupPercent(e.target.value)}
+                placeholder="30"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
               />
             </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">Currency</label>
+              <select
+                value={currency}
+                onChange={(e) => handleCurrencyChange(e.target.value as 'PHP' | 'USD' | 'EUR')}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2"
+              >
+                <option value="PHP">PHP</option>
+                <option value="USD">USD</option>
+                <option value="EUR">EUR</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-end gap-2">
+            {currency !== 'PHP' && (
+              <div className="flex-1">
+                <label className="block text-slate-500 mb-1">1 {currency} → PHP</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0.01}
+                  required
+                  value={exchangeRate}
+                  onChange={(e) => setExchangeRate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                />
+              </div>
+            )}
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+              className={`rounded-lg bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap disabled:opacity-60 ${
+                currency === 'PHP' ? 'w-full sm:w-auto' : ''
+              }`}
             >
-              {saving ? 'Saving...' : editingId ? 'Update' : 'Save Provider'}
+              {saving ? 'Saving...' : editingId ? 'Update Provider' : 'Save Provider'}
             </button>
           </div>
         </div>
       </form>
 
-      {/* Saved Providers List + Live Fetch Trigger */}
+      {/* Saved Providers List */}
       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs font-semibold text-slate-900 dark:text-white">
@@ -394,13 +426,24 @@ export function AdminProviderFetcherTab({
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-500">One-time API key (paste here to fetch now, not saved):</span>
-            <input
-              type="password"
-              value={tempApiKey}
-              onChange={(e) => setTempApiKey(e.target.value)}
-              placeholder="Paste provider API key"
-              className="w-56 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono"
-            />
+            <div className="relative">
+              <input
+                type={showOneTimeKey ? 'text' : 'password'}
+                value={oneTimeApiKey}
+                onChange={(e) => setOneTimeApiKey(e.target.value)}
+                autoComplete="off"
+                placeholder="Paste provider API key"
+                className="w-56 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-2.5 pr-8 py-1.5 text-xs font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowOneTimeKey((v) => !v)}
+                aria-label={showOneTimeKey ? 'Hide one-time API key' : 'Show one-time API key'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showOneTimeKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -408,8 +451,8 @@ export function AdminProviderFetcherTab({
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
               <th className="py-3 px-4">Provider</th>
-              <th className="py-3 px-4">Endpoint & Env Key</th>
-              <th className="py-3 px-4 text-right">FX / Markup</th>
+              <th className="py-3 px-4">URL & API Key</th>
+              <th className="py-3 px-4 text-right">Currency / %</th>
               <th className="py-3 px-4 text-right">Balance</th>
               <th className="py-3 px-4 text-right">Actions</th>
             </tr>
@@ -418,7 +461,7 @@ export function AdminProviderFetcherTab({
             {providers.length === 0 ? (
               <tr>
                 <td colSpan={5} className="py-10 text-center text-slate-500">
-                  Add an upstream SMM v2 API provider above to fetch its live categories and services.
+                  Add a provider above to check balance and fetch live services.
                 </td>
               </tr>
             ) : (
@@ -434,10 +477,23 @@ export function AdminProviderFetcherTab({
                   </td>
                   <td className="py-3 px-4 font-mono text-[11px]">
                     <div className="truncate max-w-[260px]">{p.apiUrl}</div>
-                    <div className="text-slate-500">ENV: {p.apiKeyEnvVar}</div>
+                    <div className="mt-0.5 inline-flex items-center gap-1 text-slate-500">
+                      <KeyRound className="h-3 w-3" />
+                      {p.hasApiKey ? (
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          Key saved {p.apiKeyHint ? `(${p.apiKeyHint})` : ''}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">
+                          Use One-time key box (or Edit)
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                    {p.currency} ×{Number(p.exchangeRate).toFixed(2)} · +{Number(p.markupPercent)}%
+                    {p.currency === 'PHP'
+                      ? `PHP · +${Number(p.markupPercent)}%`
+                      : `${p.currency} ×${Number(p.exchangeRate).toFixed(2)} · +${Number(p.markupPercent)}%`}
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
                     {providerBalanceMap[p.id] ?? '—'}
@@ -473,6 +529,7 @@ export function AdminProviderFetcherTab({
                       <button
                         type="button"
                         onClick={() => startEdit(p)}
+                        aria-label={`Edit ${p.name}`}
                         className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -480,6 +537,7 @@ export function AdminProviderFetcherTab({
                       <button
                         type="button"
                         onClick={() => void deleteProvider(p.id)}
+                        aria-label={`Delete ${p.name}`}
                         className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

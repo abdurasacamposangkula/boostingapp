@@ -37,8 +37,10 @@ import {
   Download,
   ReceiptText,
   Wrench,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiRequest, formatPHP } from '../lib/api-client.ts';
+import { hasAdminPermission, isSuperAdmin, type AdminPermission } from '../lib/admin-permissions.ts';
 import { downloadCsv } from '../lib/csv-export.ts';
 import { StatusText } from './StatusText.tsx';
 import { AdminCategoriesTab, AdminServicesTab } from './admin/AdminCatalogTabs.tsx';
@@ -50,9 +52,11 @@ import {
   AdminTicketsTab,
 } from './admin/AdminOperationsTabs.tsx';
 import { AdminToolsTab, AdminTransactionsTab } from './admin/AdminExtraTabs.tsx';
+import { AdminManageAdminsTab } from './admin/AdminManageAdminsTab.tsx';
 import type { AdminOverviewResponse, OrderItem, SiteSettings, UserProfile } from '../types.ts';
 
 interface AdminPanelViewProps {
+  currentUser: UserProfile;
   overview: AdminOverviewResponse | null;
   loading: boolean;
   siteSettings: SiteSettings;
@@ -60,21 +64,10 @@ interface AdminPanelViewProps {
   onRefresh: () => void;
 }
 
-type AdminTab =
-  | 'analytics'
-  | 'orders'
-  | 'services'
-  | 'categories'
-  | 'providers'
-  | 'deposits'
-  | 'transactions'
-  | 'users'
-  | 'tickets'
-  | 'announcements'
-  | 'tools'
-  | 'settings';
+type AdminTab = AdminPermission | 'admins';
 
 export function AdminPanelView({
+  currentUser,
   overview,
   loading,
   siteSettings,
@@ -271,8 +264,9 @@ export function AdminPanelView({
   }
 
   const m = overview.metrics;
+  const owner = isSuperAdmin(currentUser);
 
-  const tabs: Array<{
+  const allTabs: Array<{
     id: AdminTab;
     label: string;
     badge?: number;
@@ -290,9 +284,32 @@ export function AdminPanelView({
     { id: 'announcements', label: 'Notices', icon: Megaphone },
     { id: 'tools', label: 'Cleanup Tools', icon: Wrench },
     { id: 'settings', label: 'Settings', icon: Settings },
+    ...(owner
+      ? [
+          {
+            id: 'admins' as AdminTab,
+            label: 'Manage Admins',
+            badge: overview.users.filter((u) => u.role === 'admin' || u.role === 'subadmin').length,
+            icon: ShieldCheck,
+          },
+        ]
+      : []),
   ];
 
-  const activeTabItem = tabs.find((t) => t.id === tab) ?? tabs[0]!;
+  const tabs = allTabs.filter((t) =>
+    t.id === 'admins' ? owner : hasAdminPermission(currentUser, t.id),
+  );
+
+  if (tabs.length === 0) {
+    return (
+      <div className="ios-glass-card rounded-2xl p-8 text-center text-sm text-slate-500">
+        No admin sections are assigned to your account yet. Contact the Super Admin.
+      </div>
+    );
+  }
+
+  const effectiveTab: AdminTab = tabs.some((t) => t.id === tab) ? tab : tabs[0]!.id;
+  const activeTabItem = tabs.find((t) => t.id === effectiveTab) ?? tabs[0]!;
   const ActiveTabIcon = activeTabItem.icon;
 
   return (
@@ -365,7 +382,7 @@ export function AdminPanelView({
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
               {tabs.map((t) => {
                 const Icon = t.icon;
-                const isActive = tab === t.id;
+                const isActive = effectiveTab === t.id;
                 return (
                   <button
                     key={t.id}
@@ -420,7 +437,7 @@ export function AdminPanelView({
       )}
 
       {/* 1. Analytics — iPhone 18 Pro Command Center */}
-      {tab === 'analytics' && (
+      {effectiveTab === 'analytics' && (
         <div className="space-y-5">
           {/* Interactive Priority Queue Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -524,42 +541,48 @@ export function AdminPanelView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <button
-              type="button"
-              onClick={() => setTab('providers')}
-              className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
-            >
-              <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Provider Sync</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                Fetch Services & Categories
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('services')}
-              className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
-            >
-              <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Catalog Pricing</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                Inline & Bulk Price Editor
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('deposits')}
-              className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
-            >
-              <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Billing</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                Verify {m.pendingDeposits} Deposit(s)
-              </p>
-            </button>
+            {hasAdminPermission(currentUser, 'providers') && (
+              <button
+                type="button"
+                onClick={() => setTab('providers')}
+                className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
+              >
+                <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Provider Sync</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                  Fetch Services & Categories
+                </p>
+              </button>
+            )}
+            {hasAdminPermission(currentUser, 'services') && (
+              <button
+                type="button"
+                onClick={() => setTab('services')}
+                className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
+              >
+                <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Catalog Pricing</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                  Inline & Bulk Price Editor
+                </p>
+              </button>
+            )}
+            {hasAdminPermission(currentUser, 'deposits') && (
+              <button
+                type="button"
+                onClick={() => setTab('deposits')}
+                className="ios-glass-card ios-press rounded-[22px] p-4 text-left hover:border-blue-500/50 transition-colors"
+              >
+                <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">Billing</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                  Verify {m.pendingDeposits} Deposit(s)
+                </p>
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* 2. Orders Manager */}
-      {tab === 'orders' && (
+      {effectiveTab === 'orders' && (
         <div className="space-y-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
@@ -749,7 +772,7 @@ export function AdminPanelView({
       )}
 
       {/* 3. Services */}
-      {tab === 'services' && (
+      {effectiveTab === 'services' && (
         <AdminServicesTab
           categories={overview.categories}
           services={overview.services}
@@ -759,7 +782,7 @@ export function AdminPanelView({
       )}
 
       {/* 4. Categories */}
-      {tab === 'categories' && (
+      {effectiveTab === 'categories' && (
         <AdminCategoriesTab
           categories={overview.categories}
           services={overview.services}
@@ -769,7 +792,7 @@ export function AdminPanelView({
       )}
 
       {/* 5. API Providers & Live Fetcher */}
-      {tab === 'providers' && (
+      {effectiveTab === 'providers' && (
         <AdminProviderFetcherTab
           providers={overview.providers}
           onRefresh={onRefresh}
@@ -778,7 +801,7 @@ export function AdminPanelView({
       )}
 
       {/* 6. Deposits & Payment Methods */}
-      {tab === 'deposits' && (
+      {effectiveTab === 'deposits' && (
         <AdminPaymentsTab
           transactions={overview.transactions}
           paymentMethods={overview.paymentMethods}
@@ -788,7 +811,7 @@ export function AdminPanelView({
       )}
 
       {/* 7. Users Manager */}
-      {tab === 'users' && (
+      {effectiveTab === 'users' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -808,7 +831,8 @@ export function AdminPanelView({
               >
                 <option value="All">All Roles</option>
                 <option value="user">Members</option>
-                <option value="admin">Admins</option>
+                <option value="subadmin">Sub-Admins</option>
+                <option value="admin">Super Admins</option>
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
@@ -970,36 +994,40 @@ export function AdminPanelView({
                       >
                         <KeyRound className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title={u.role === 'admin' ? 'Demote to Member' : 'Promote to Admin'}
-                        onClick={() =>
-                          void patchUser(u, { role: u.role === 'admin' ? 'user' : 'admin' })
-                        }
-                        className="inline-flex items-center p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
-                      >
-                        <Shield className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={u.status === 'active' ? 'Suspend account' : 'Activate account'}
-                        onClick={() =>
-                          void patchUser(u, {
-                            status: u.status === 'active' ? 'suspended' : 'active',
-                          })
-                        }
-                        className={`inline-flex items-center p-1 rounded ${
-                          u.status === 'active'
-                            ? 'text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                            : 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                        }`}
-                      >
-                        {u.status === 'active' ? (
-                          <UserX className="h-3.5 w-3.5" />
-                        ) : (
-                          <UserCheck className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                      {owner && u.role !== 'admin' && (
+                        <button
+                          type="button"
+                          title={u.role === 'subadmin' ? 'Remove Sub-Admin role' : 'Promote to Full Admin'}
+                          onClick={() =>
+                            void patchUser(u, { role: u.role === 'subadmin' ? 'user' : 'admin' })
+                          }
+                          className="inline-flex items-center p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <Shield className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {(owner || (u.role !== 'admin' && u.role !== 'subadmin')) && (
+                        <button
+                          type="button"
+                          title={u.status === 'active' ? 'Suspend account' : 'Activate account'}
+                          onClick={() =>
+                            void patchUser(u, {
+                              status: u.status === 'active' ? 'suspended' : 'active',
+                            })
+                          }
+                          className={`inline-flex items-center p-1 rounded ${
+                            u.status === 'active'
+                              ? 'text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                              : 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                          }`}
+                        >
+                          {u.status === 'active' ? (
+                            <UserX className="h-3.5 w-3.5" />
+                          ) : (
+                            <UserCheck className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1010,7 +1038,7 @@ export function AdminPanelView({
       )}
 
       {/* 8. Support Tickets */}
-      {tab === 'tickets' && (
+      {effectiveTab === 'tickets' && (
         <AdminTicketsTab
           tickets={overview.tickets}
           onRefresh={onRefresh}
@@ -1019,7 +1047,7 @@ export function AdminPanelView({
       )}
 
       {/* 9. Announcements */}
-      {tab === 'announcements' && (
+      {effectiveTab === 'announcements' && (
         <AdminAnnouncementsTab
           announcements={overview.announcements}
           onRefresh={onRefresh}
@@ -1028,7 +1056,7 @@ export function AdminPanelView({
       )}
 
       {/* 9b. Full Transactions Ledger */}
-      {tab === 'transactions' && (
+      {effectiveTab === 'transactions' && (
         <AdminTransactionsTab
           transactions={overview.transactions}
           onNotify={notify}
@@ -1036,7 +1064,7 @@ export function AdminPanelView({
       )}
 
       {/* 9c. System Cleanup & Maintenance Tools */}
-      {tab === 'tools' && (
+      {effectiveTab === 'tools' && (
         <AdminToolsTab
           categories={overview.categories}
           services={overview.services}
@@ -1046,13 +1074,23 @@ export function AdminPanelView({
       )}
 
       {/* 10. Site Branding & Registration Settings */}
-      {tab === 'settings' && (
+      {effectiveTab === 'settings' && (
         <AdminSettingsTab
           settings={overview.settings ?? siteSettings}
           onUpdated={(next) => {
             onSettingsChanged(next);
             onRefresh();
           }}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 11. Super Admin-Only: Manage Sub-Admins & Section Access */}
+      {effectiveTab === 'admins' && owner && (
+        <AdminManageAdminsTab
+          users={overview.users}
+          currentUserId={currentUser.id}
+          onRefresh={onRefresh}
           onNotify={notify}
         />
       )}

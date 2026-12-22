@@ -4,6 +4,12 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { sessions, users } from '../db/schema.ts';
 import { sha256Hex, parseCookieHeader, isSameOriginRequest } from '../lib/security.ts';
+import {
+  hasAdminPermission,
+  isStaffAdmin,
+  parseAdminPermissions,
+  type AdminPermission,
+} from '../lib/admin-permissions.ts';
 
 export interface AuthUser {
   id: number;
@@ -11,6 +17,7 @@ export interface AuthUser {
   email: string;
   name: string;
   role: string;
+  adminPermissions: AdminPermission[];
   balance: string;
   totalSpent: string;
   apiKeyPrefix: string | null;
@@ -119,6 +126,7 @@ export function sanitizeUser(row: typeof users.$inferSelect): AuthUser {
     email: row.email,
     name: row.name,
     role: row.role,
+    adminPermissions: row.role === 'admin' ? [] : parseAdminPermissions(row.adminPermissions),
     balance: row.balance,
     totalSpent: row.totalSpent,
     apiKeyPrefix: row.apiKeyPrefix ?? null,
@@ -234,8 +242,38 @@ export const requireAdmin = (
     return;
   }
   if (req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Super Administrator privileges required.' });
+    return;
+  }
+  next();
+};
+
+export const requireAdminAccess = (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+): void => {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (!isStaffAdmin(req.authUser)) {
     res.status(403).json({ error: 'Administrator privileges required.' });
     return;
   }
   next();
+};
+
+export const requireAdminPermission = (permission: AdminPermission) => {
+  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!hasAdminPermission(req.authUser, permission)) {
+      res.status(403).json({ error: 'You do not have permission to access this admin section.' });
+      return;
+    }
+    next();
+  };
 };

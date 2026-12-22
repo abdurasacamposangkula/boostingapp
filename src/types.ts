@@ -15,7 +15,8 @@ export interface UserProfile {
   uid: string;
   email: string;
   name: string;
-  role: 'user' | 'admin' | string;
+  role: 'user' | 'subadmin' | 'admin' | string;
+  adminPermissions?: string[];
   balance: string;
   totalSpent: string;
   apiKeyPrefix: string | null;
@@ -135,6 +136,9 @@ export interface SiteSettings {
   siteTagline: string;
   supportEmail: string;
   allowRegistration: boolean;
+  androidApkUrl?: string;
+  androidApkVersion?: string;
+  androidApkNotes?: string;
   updatedAt?: string;
 }
 
@@ -161,7 +165,9 @@ export interface ProviderConfigItem {
   id: number;
   name: string;
   apiUrl: string;
-  apiKeyEnvVar: string;
+  apiKeyEnvVar?: string;
+  hasApiKey: boolean;
+  apiKeyHint: string | null;
   currency: string;
   exchangeRate: string;
   markupPercent: string;

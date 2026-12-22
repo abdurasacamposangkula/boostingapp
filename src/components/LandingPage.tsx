@@ -7,6 +7,7 @@ import {
   Wallet,
   Code2,
   HeadphonesIcon,
+  Download,
 } from 'lucide-react';
 import { formatRate } from '../lib/api-client.ts';
 import type { AnnouncementItem, ServiceCategory, ServiceItem } from '../types.ts';
@@ -14,6 +15,8 @@ import type { AnnouncementItem, ServiceCategory, ServiceItem } from '../types.ts
 interface LandingPageProps {
   siteName?: string;
   siteTagline?: string;
+  androidApkUrl?: string;
+  androidApkVersion?: string;
   categories: ServiceCategory[];
   services: ServiceItem[];
   announcements: AnnouncementItem[];
@@ -25,6 +28,8 @@ const PLATFORMS = ['All', 'Instagram', 'TikTok', 'YouTube', 'Facebook', 'Twitter
 export function LandingPage({
   siteName = 'PROBOOSTPH',
   siteTagline = 'Social Media Marketing Panel',
+  androidApkUrl = '',
+  androidApkVersion = '1.0.0',
   categories,
   services,
   announcements,
@@ -347,14 +352,27 @@ export function LandingPage({
                   <p>Shared user accounts, balances, orders, and support tickets</p>
                   <p>Automated APK build workflow via GitHub Actions</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('login')}
-                  className="mt-7 inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors"
-                >
-                  <span>Open Panel & APK Setup</span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
+                <div className="mt-7 flex flex-wrap items-center gap-3">
+                  {androidApkUrl && /^https?:\/\//i.test(androidApkUrl.trim()) && (
+                    <a
+                      href={androidApkUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>Download APK (v{androidApkVersion || '1.0.0'})</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('login')}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors"
+                  >
+                    <span>Open Panel</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { auth, logOutFirebase } from './lib/firebase.ts';
 import { apiRequest, formatPHP, setSessionToken } from './lib/api-client.ts';
+import { hasAdminPermission, isStaffAdmin } from './lib/admin-permissions.ts';
 import { LandingPage } from './components/LandingPage.tsx';
 import { AuthModal, type AuthModalMode } from './components/AuthModal.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
@@ -89,7 +90,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   wallet: 'Add Funds & Wallet',
   tickets: 'Support Tickets',
   api: 'Reseller API v2',
-  android: 'Android APK & CI/CD',
+  android: 'Android APK for Download',
   admin: 'Admin Console',
 };
 
@@ -299,8 +300,8 @@ export default function App() {
     if (activeTab === 'overview') void loadDashboard();
     else if (activeTab === 'orders') void loadOrders();
     else if (activeTab === 'wallet') void loadWallet();
-    else if (activeTab === 'tickets') void loadTickets(user.role === 'admin');
-    else if (activeTab === 'admin' && user.role === 'admin') void loadAdmin();
+    else if (activeTab === 'tickets') void loadTickets(hasAdminPermission(user, 'tickets'));
+    else if (activeTab === 'admin' && isStaffAdmin(user)) void loadAdmin();
     else if (activeTab === 'services' || activeTab === 'new-order' || activeTab === 'mass-order') {
       void loadCatalog();
     }
@@ -339,7 +340,7 @@ export default function App() {
   };
 
   const visibleNavItems = NAV_ITEMS.filter(
-    (item) => !item.adminOnly || user?.role === 'admin',
+    (item) => !item.adminOnly || isStaffAdmin(user),
   );
 
   if (booting) {
@@ -358,6 +359,8 @@ export default function App() {
         <LandingPage
           siteName={siteSettings.siteName}
           siteTagline={siteSettings.siteTagline}
+          androidApkUrl={siteSettings.androidApkUrl}
+          androidApkVersion={siteSettings.androidApkVersion}
           categories={categories}
           services={services}
           announcements={announcements}
@@ -632,7 +635,7 @@ export default function App() {
           {activeTab === 'tickets' && (
             <TicketsView
               tickets={tickets}
-              onRefresh={() => void loadTickets(user.role === 'admin')}
+              onRefresh={() => void loadTickets(hasAdminPermission(user, 'tickets'))}
             />
           )}
 
@@ -645,10 +648,17 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'android' && <AndroidAppView />}
+          {activeTab === 'android' && (
+            <AndroidAppView
+              siteSettings={siteSettings}
+              isAdmin={hasAdminPermission(user, 'settings')}
+              onGoToAdminSettings={() => navigate('admin')}
+            />
+          )}
 
-          {activeTab === 'admin' && user.role === 'admin' && (
+          {activeTab === 'admin' && isStaffAdmin(user) && (
             <AdminPanelView
+              currentUser={user}
               overview={adminOverview}
               loading={loadingView}
               siteSettings={siteSettings}
@@ -671,7 +681,7 @@ export default function App() {
                   { id: 'new-order' as NavTab, label: 'Order', Icon: PlusCircle },
                   { id: 'orders' as NavTab, label: 'Orders', Icon: ListOrdered },
                   { id: 'wallet' as NavTab, label: 'Funds', Icon: Wallet },
-                  user.role === 'admin'
+                  isStaffAdmin(user)
                     ? { id: 'admin' as NavTab, label: 'Admin', Icon: ShieldCheck }
                     : { id: 'services' as NavTab, label: 'Rates', Icon: ShoppingBag },
                 ]

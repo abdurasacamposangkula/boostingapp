@@ -17,16 +17,34 @@ import {
 } from '../db/schema.ts';
 import { getAdminOverview } from '../db/queries.ts';
 import { ensureCatalogSeeded } from '../db/seed.ts';
-import { requireAdmin, requireAuth, sanitizeUser, type AuthRequest } from '../middleware/auth.ts';
+import crypto from 'node:crypto';
 import {
+  requireAdmin,
+  requireAdminAccess,
+  requireAdminPermission,
+  requireAuth,
+  sanitizeUser,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import {
+  decryptProviderSecret,
+  encryptProviderSecret,
   generatePasswordResetToken,
+  hashPassword,
   isAllowedExternalProviderUrl,
   isSafeHttpUrl,
+  maskApiKey,
 } from '../lib/security.ts';
+import {
+  ALL_ADMIN_PERMISSIONS,
+  hasAdminPermission,
+  isSuperAdmin,
+  type AdminPermission,
+} from '../lib/admin-permissions.ts';
 
 export const adminRouter = Router();
 
-adminRouter.use(requireAuth, requireAdmin);
+adminRouter.use(requireAuth, requireAdminAccess);
 
 function inferPlatformFromName(raw: string): string {
   const lower = raw.toLowerCase();
@@ -82,7 +100,20 @@ async function callUpstreamProvider(
       'error' in data &&
       typeof (data as Record<string, unknown>)['error'] === 'string'
     ) {
-      throw new Error(String((data as Record<string, unknown>)['error']));
+      const providerError = String((data as Record<string, unknown>)['error']).trim();
+      const host = (() => {
+        try {
+          return new URL(apiUrl).hostname;
+        } catch {
+          return apiUrl;
+        }
+      })();
+      if (/invalid\s*api\s*key/i.test(providerError)) {
+        throw new Error(
+          `${host} rejected this key: "${providerError}". Copy the active API key from ${host} (Account/API settings), click Edit, paste it, and click Update Provider.`,
+        );
+      }
+      throw new Error(`${host}: ${providerError}`);
     }
     return data;
   } catch (err) {
@@ -95,19 +126,75 @@ async function callUpstreamProvider(
   }
 }
 
-function resolveProviderKey(envVarName: string, overrideKey?: string): string | null {
+function deriveProviderName(apiUrl: string): string {
+  try {
+    const host = new URL(apiUrl).hostname.replace(/^www\./i, '');
+    const base = host.split('.')[0] || host;
+    return base.slice(0, 100);
+  } catch {
+    return 'SMM Provider';
+  }
+}
+
+function serializeProvider(p: typeof providerConfigs.$inferSelect) {
+  const envVal = p.apiKeyEnvVar ? process.env[p.apiKeyEnvVar]?.trim() : '';
+  return {
+    id: p.id,
+    name: p.name,
+    apiUrl: p.apiUrl,
+    apiKeyEnvVar: p.apiKeyEnvVar,
+    hasApiKey: Boolean(p.encryptedApiKey || envVal),
+    apiKeyHint: p.apiKeyHint ?? (envVal ? 'ENV' : null),
+    currency: p.currency,
+    exchangeRate: p.exchangeRate,
+    markupPercent: p.markupPercent,
+    isActive: p.isActive,
+    lastSyncedAt: p.lastSyncedAt ? new Date(p.lastSyncedAt).toISOString() : null,
+  };
+}
+
+function resolveProviderKey(
+  provider: typeof providerConfigs.$inferSelect,
+  overrideKey?: string,
+): { key: string | null; decryptFailed: boolean } {
   const temp = overrideKey?.trim();
-  if (temp) return temp;
-  const fromEnv = process.env[envVarName]?.trim();
-  return fromEnv || null;
+  if (temp) return { key: temp, decryptFailed: false };
+  if (provider.encryptedApiKey) {
+    const decrypted = decryptProviderSecret(provider.encryptedApiKey);
+    if (decrypted) return { key: decrypted, decryptFailed: false };
+    return { key: null, decryptFailed: true };
+  }
+  const fromEnv = provider.apiKeyEnvVar ? process.env[provider.apiKeyEnvVar]?.trim() : '';
+  return { key: fromEnv || null, decryptFailed: false };
 }
 
 // ---------- Overview ----------
-adminRouter.get('/overview', async (_req, res) => {
+adminRouter.get('/overview', async (req: AuthRequest, res) => {
   try {
     await ensureCatalogSeeded();
     const overview = await getAdminOverview();
-    res.json(overview);
+    const actor = req.authUser!;
+    if (isSuperAdmin(actor)) {
+      res.json(overview);
+      return;
+    }
+
+    const can = (p: AdminPermission) => hasAdminPermission(actor, p);
+    res.json({
+      metrics: overview.metrics,
+      trend: can('analytics') ? overview.trend : [],
+      platformBreakdown: can('analytics') ? overview.platformBreakdown : [],
+      users: can('users') ? overview.users : [],
+      orders: can('orders') || can('analytics') ? overview.orders : [],
+      transactions: can('deposits') || can('transactions') || can('analytics') ? overview.transactions : [],
+      services: can('services') || can('categories') || can('analytics') ? overview.services : [],
+      categories: can('categories') || can('services') ? overview.categories : [],
+      providers: can('providers') ? overview.providers : [],
+      announcements: can('announcements') ? overview.announcements : [],
+      paymentMethods: can('deposits') ? overview.paymentMethods : [],
+      tickets: can('tickets') ? overview.tickets : [],
+      settings: overview.settings,
+    });
   } catch (error: unknown) {
     console.error('GET /api/admin/overview failed:', error);
     res.status(500).json({ error: error instanceof Error ? error.message : 'Unable to load admin overview.' });
@@ -124,9 +211,18 @@ const siteSettingsSchema = z.object({
     .max(160)
     .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Enter a valid support email.'),
   allowRegistration: z.boolean(),
+  androidApkUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .default('')
+    .refine((v) => v === '' || isSafeHttpUrl(v), 'Android APK link must start with https:// or http://'),
+  androidApkVersion: z.string().trim().max(40).optional().default('1.0.0'),
+  androidApkNotes: z.string().trim().max(500).optional().default(''),
 });
 
-adminRouter.patch('/settings', async (req, res) => {
+adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, res) => {
   const parsed = siteSettingsSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings payload.' });
@@ -143,6 +239,9 @@ adminRouter.patch('/settings', async (req, res) => {
         siteTagline: parsed.data.siteTagline,
         supportEmail: parsed.data.supportEmail,
         allowRegistration: parsed.data.allowRegistration,
+        androidApkUrl: parsed.data.androidApkUrl,
+        androidApkVersion: parsed.data.androidApkVersion || '1.0.0',
+        androidApkNotes: parsed.data.androidApkNotes,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -152,6 +251,9 @@ adminRouter.patch('/settings', async (req, res) => {
           siteTagline: parsed.data.siteTagline,
           supportEmail: parsed.data.supportEmail,
           allowRegistration: parsed.data.allowRegistration,
+          androidApkUrl: parsed.data.androidApkUrl,
+          androidApkVersion: parsed.data.androidApkVersion || '1.0.0',
+          androidApkNotes: parsed.data.androidApkNotes,
           updatedAt: now,
         },
       })
@@ -174,7 +276,7 @@ const adminOrderUpdateSchema = z.object({
   issuePartialRefund: z.boolean().optional(),
 });
 
-adminRouter.patch('/orders/:id', async (req, res) => {
+adminRouter.patch('/orders/:id', requireAdminPermission('orders'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid order ID.' });
@@ -314,7 +416,7 @@ const bulkOrderSchema = z.object({
   status: z.enum(['Pending', 'Processing', 'In Progress', 'Completed', 'Canceled']),
 });
 
-adminRouter.post('/orders/bulk', async (req, res) => {
+adminRouter.post('/orders/bulk', requireAdminPermission('orders'), async (req, res) => {
   const parsed = bulkOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk order request.' });
@@ -388,7 +490,7 @@ const categorySchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/categories', async (req, res) => {
+adminRouter.post('/categories', requireAdminPermission('categories'), async (req, res) => {
   const parsed = categorySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid category fields.' });
@@ -403,7 +505,7 @@ adminRouter.post('/categories', async (req, res) => {
   }
 });
 
-adminRouter.patch('/categories/:id', async (req, res) => {
+adminRouter.patch('/categories/:id', requireAdminPermission('categories'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid category ID.' });
@@ -431,7 +533,7 @@ adminRouter.patch('/categories/:id', async (req, res) => {
   }
 });
 
-adminRouter.delete('/categories/:id', async (req, res) => {
+adminRouter.delete('/categories/:id', requireAdminPermission('categories'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid category ID.' });
@@ -480,7 +582,7 @@ const serviceFullSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/services', async (req, res) => {
+adminRouter.post('/services', requireAdminPermission('services'), async (req, res) => {
   const parsed = serviceFullSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid service payload.' });
@@ -506,7 +608,7 @@ adminRouter.post('/services', async (req, res) => {
   }
 });
 
-adminRouter.patch('/services/:id', async (req, res) => {
+adminRouter.patch('/services/:id', requireAdminPermission('services'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid service ID.' });
@@ -549,7 +651,7 @@ adminRouter.patch('/services/:id', async (req, res) => {
   }
 });
 
-adminRouter.post('/services/:id/duplicate', async (req, res) => {
+adminRouter.post('/services/:id/duplicate', requireAdminPermission('services'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid service ID.' });
@@ -587,7 +689,7 @@ adminRouter.post('/services/:id/duplicate', async (req, res) => {
   }
 });
 
-adminRouter.delete('/services/:id', async (req, res) => {
+adminRouter.delete('/services/:id', requireAdminPermission('services'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid service ID.' });
@@ -618,7 +720,7 @@ const bulkPriceSchema = z.object({
   amount: z.coerce.number().finite().refine((v) => v !== 0, 'Adjustment cannot be zero.'),
 });
 
-adminRouter.post('/services/bulk-price', async (req, res) => {
+adminRouter.post('/services/bulk-price', requireAdminPermission('services'), async (req, res) => {
   const parsed = bulkPriceSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk price request.' });
@@ -664,7 +766,7 @@ const adminDepositDecisionSchema = z.object({
   decision: z.enum(['approve', 'reject']),
 });
 
-adminRouter.post('/deposits/:id/decision', async (req, res) => {
+adminRouter.post('/deposits/:id/decision', requireAdminPermission('deposits'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid transaction ID.' });
@@ -744,7 +846,7 @@ const paymentMethodSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/payment-methods', async (req, res) => {
+adminRouter.post('/payment-methods', requireAdminPermission('deposits'), async (req, res) => {
   const parsed = paymentMethodSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid payment method.' });
@@ -766,7 +868,7 @@ adminRouter.post('/payment-methods', async (req, res) => {
   }
 });
 
-adminRouter.patch('/payment-methods/:id', async (req, res) => {
+adminRouter.patch('/payment-methods/:id', requireAdminPermission('deposits'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid payment method ID.' });
@@ -797,7 +899,7 @@ adminRouter.patch('/payment-methods/:id', async (req, res) => {
   }
 });
 
-adminRouter.delete('/payment-methods/:id', async (req, res) => {
+adminRouter.delete('/payment-methods/:id', requireAdminPermission('deposits'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid payment method ID.' });
@@ -814,7 +916,7 @@ const adminUserPatchSchema = z.object({
   status: z.enum(['active', 'suspended']).optional(),
 });
 
-adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
+adminRouter.patch('/users/:id', requireAdminPermission('users'), async (req: AuthRequest, res) => {
   const userId = Number(req.params['id']);
   if (!Number.isInteger(userId) || userId <= 0) {
     res.status(400).json({ error: 'Invalid user ID.' });
@@ -823,6 +925,11 @@ adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
   const parsed = adminUserPatchSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user update.' });
+    return;
+  }
+  const actorIsSuper = isSuperAdmin(req.authUser);
+  if (!actorIsSuper && parsed.data.role !== undefined) {
+    res.status(403).json({ error: 'Only the Super Admin can change user roles.' });
     return;
   }
   if (userId === req.authUser!.id && parsed.data.role === 'user') {
@@ -835,9 +942,22 @@ adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
   }
 
   try {
+    const [target] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (!actorIsSuper && (target.role === 'admin' || target.role === 'subadmin')) {
+      res.status(403).json({ error: 'Only the Super Admin can modify admin accounts.' });
+      return;
+    }
+    const updatePayload: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
+    if (parsed.data.role === 'user' || parsed.data.role === 'admin') {
+      updatePayload['adminPermissions'] = '[]';
+    }
     const [updated] = await db
       .update(users)
-      .set({ ...parsed.data, updatedAt: new Date() })
+      .set(updatePayload)
       .where(eq(users.id, userId))
       .returning();
     if (!updated) {
@@ -856,7 +976,7 @@ const adminAdjustBalanceSchema = z.object({
   reason: z.string().trim().min(3).max(200),
 });
 
-adminRouter.post('/users/:id/balance', async (req, res) => {
+adminRouter.post('/users/:id/balance', requireAdminPermission('users'), async (req, res) => {
   const userId = Number(req.params['id']);
   if (!Number.isInteger(userId) || userId <= 0) {
     res.status(400).json({ error: 'Invalid user ID.' });
@@ -918,7 +1038,7 @@ adminRouter.post('/users/:id/balance', async (req, res) => {
   }
 });
 
-adminRouter.post('/users/:id/reset-token', async (req, res) => {
+adminRouter.post('/users/:id/reset-token', requireAdminPermission('users'), async (req, res) => {
   const userId = Number(req.params['id']);
   if (!Number.isInteger(userId) || userId <= 0) {
     res.status(400).json({ error: 'Invalid user ID.' });
@@ -984,7 +1104,7 @@ const adminTicketPatchSchema = z.object({
   priority: z.enum(['Low', 'Normal', 'High']).optional(),
 });
 
-adminRouter.patch('/tickets/:id', async (req, res) => {
+adminRouter.patch('/tickets/:id', requireAdminPermission('tickets'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid ticket ID.' });
@@ -1020,7 +1140,7 @@ const announcementSchema = z.object({
   isPublished: z.boolean().default(true),
 });
 
-adminRouter.post('/announcements', async (req, res) => {
+adminRouter.post('/announcements', requireAdminPermission('announcements'), async (req, res) => {
   const parsed = announcementSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid announcement.' });
@@ -1035,7 +1155,7 @@ adminRouter.post('/announcements', async (req, res) => {
   }
 });
 
-adminRouter.patch('/announcements/:id', async (req, res) => {
+adminRouter.patch('/announcements/:id', requireAdminPermission('announcements'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid announcement ID.' });
@@ -1063,7 +1183,7 @@ adminRouter.patch('/announcements/:id', async (req, res) => {
   }
 });
 
-adminRouter.delete('/announcements/:id', async (req, res) => {
+adminRouter.delete('/announcements/:id', requireAdminPermission('announcements'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid announcement ID.' });
@@ -1074,26 +1194,24 @@ adminRouter.delete('/announcements/:id', async (req, res) => {
 });
 
 // ---------- Upstream API Providers & Live Service/Category Fetcher ----------
+const defaultFxRate = (currency: 'PHP' | 'USD' | 'EUR'): number => {
+  if (currency === 'PHP') return 1;
+  if (currency === 'EUR') return 63;
+  return 58;
+};
+
 const providerSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  apiUrl: z.string().trim().url(),
-  apiKeyEnvVar: z
-    .string()
-    .trim()
-    .min(2)
-    .max(80)
-    .regex(/^[A-Z][A-Z0-9_]*$/, 'Use an uppercase env variable name like UPSTREAM_PROVIDER_KEY.')
-    .refine(
-      (v) => v.includes('_') || v.length < 24,
-      'Enter an env variable name (like UPSTREAM_PROVIDER_KEY), not your raw API key. Save the key in Settings → Secrets or use the one-time key box when fetching.',
-    ),
+  name: z.string().trim().max(100).optional(),
+  apiUrl: z.string().trim().url('Enter a valid provider HTTPS URL.'),
+  apiKey: z.string().trim().max(500).optional(),
+  apiKeyEnvVar: z.string().trim().max(80).optional(),
   currency: z.enum(['USD', 'PHP', 'EUR']).default('USD'),
-  exchangeRate: z.coerce.number().positive().default(58),
+  exchangeRate: z.coerce.number().positive().optional(),
   markupPercent: z.coerce.number().min(0).max(1000).default(25),
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/providers', async (req, res) => {
+adminRouter.post('/providers', requireAdminPermission('providers'), async (req, res) => {
   const parsed = providerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid provider details.' });
@@ -1103,27 +1221,38 @@ adminRouter.post('/providers', async (req, res) => {
     res.status(400).json({ error: 'Provider URL must be a public https:// endpoint.' });
     return;
   }
+  const rawKey = parsed.data.apiKey?.trim() ?? '';
+  const envVar = parsed.data.apiKeyEnvVar?.trim().toUpperCase() || 'UPSTREAM_PROVIDER_KEY';
+  const finalName = parsed.data.name?.trim() || deriveProviderName(parsed.data.apiUrl);
+  const fxRate =
+    parsed.data.currency === 'PHP'
+      ? 1
+      : parsed.data.exchangeRate && parsed.data.exchangeRate > 0
+        ? parsed.data.exchangeRate
+        : defaultFxRate(parsed.data.currency);
   try {
     const [created] = await db
       .insert(providerConfigs)
       .values({
-        name: parsed.data.name,
+        name: finalName,
         apiUrl: parsed.data.apiUrl,
-        apiKeyEnvVar: parsed.data.apiKeyEnvVar,
+        apiKeyEnvVar: envVar,
+        encryptedApiKey: rawKey ? encryptProviderSecret(rawKey) : null,
+        apiKeyHint: rawKey ? maskApiKey(rawKey) : null,
         currency: parsed.data.currency,
-        exchangeRate: parsed.data.exchangeRate.toFixed(4),
+        exchangeRate: fxRate.toFixed(4),
         markupPercent: parsed.data.markupPercent.toFixed(2),
         isActive: parsed.data.isActive,
       })
       .returning();
-    res.status(201).json({ provider: created });
+    res.status(201).json({ provider: serializeProvider(created) });
   } catch (error) {
     console.error('POST /api/admin/providers failed:', error);
     res.status(500).json({ error: 'Unable to save provider configuration.' });
   }
 });
 
-adminRouter.patch('/providers/:id', async (req, res) => {
+adminRouter.patch('/providers/:id', requireAdminPermission('providers'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid provider ID.' });
@@ -1139,12 +1268,40 @@ adminRouter.patch('/providers/:id', async (req, res) => {
     return;
   }
   try {
-    const payload: Record<string, unknown> = { ...parsed.data };
-    if (parsed.data.exchangeRate !== undefined) {
+    const payload: Record<string, unknown> = {};
+    if (parsed.data.apiUrl !== undefined) {
+      payload['apiUrl'] = parsed.data.apiUrl;
+      if (!parsed.data.name?.trim()) {
+        payload['name'] = deriveProviderName(parsed.data.apiUrl);
+      }
+    }
+    if (parsed.data.name?.trim()) {
+      payload['name'] = parsed.data.name.trim();
+    }
+    if (parsed.data.apiKey && parsed.data.apiKey.trim().length > 0) {
+      const cleanKey = parsed.data.apiKey.trim();
+      payload['encryptedApiKey'] = encryptProviderSecret(cleanKey);
+      payload['apiKeyHint'] = maskApiKey(cleanKey);
+    }
+    if (parsed.data.apiKeyEnvVar?.trim()) {
+      payload['apiKeyEnvVar'] = parsed.data.apiKeyEnvVar.trim().toUpperCase();
+    }
+    if (parsed.data.currency !== undefined) {
+      payload['currency'] = parsed.data.currency;
+      if (parsed.data.currency === 'PHP') {
+        payload['exchangeRate'] = '1.0000';
+      } else if (parsed.data.exchangeRate === undefined) {
+        payload['exchangeRate'] = defaultFxRate(parsed.data.currency).toFixed(4);
+      }
+    }
+    if (parsed.data.exchangeRate !== undefined && parsed.data.currency !== 'PHP') {
       payload['exchangeRate'] = parsed.data.exchangeRate.toFixed(4);
     }
     if (parsed.data.markupPercent !== undefined) {
       payload['markupPercent'] = parsed.data.markupPercent.toFixed(2);
+    }
+    if (parsed.data.isActive !== undefined) {
+      payload['isActive'] = parsed.data.isActive;
     }
     const [updated] = await db
       .update(providerConfigs)
@@ -1155,14 +1312,14 @@ adminRouter.patch('/providers/:id', async (req, res) => {
       res.status(404).json({ error: 'Provider not found.' });
       return;
     }
-    res.json({ provider: updated });
+    res.json({ provider: serializeProvider(updated) });
   } catch (error) {
     console.error('PATCH /api/admin/providers/:id failed:', error);
     res.status(500).json({ error: 'Unable to update provider.' });
   }
 });
 
-adminRouter.delete('/providers/:id', async (req, res) => {
+adminRouter.delete('/providers/:id', requireAdminPermission('providers'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid provider ID.' });
@@ -1172,7 +1329,7 @@ adminRouter.delete('/providers/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-adminRouter.post('/providers/:id/balance', async (req, res) => {
+adminRouter.post('/providers/:id/balance', requireAdminPermission('providers'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid provider ID.' });
@@ -1186,10 +1343,12 @@ adminRouter.post('/providers/:id/balance', async (req, res) => {
       res.status(404).json({ error: 'Provider not found.' });
       return;
     }
-    const key = resolveProviderKey(provider.apiKeyEnvVar, overrideKey);
+    const { key, decryptFailed } = resolveProviderKey(provider, overrideKey);
     if (!key) {
       res.status(400).json({
-        error: `No API key found in server env "${provider.apiKeyEnvVar}". Set it in Secrets or paste a one-time key in the fetch box.`,
+        error: decryptFailed
+          ? 'Saved API key could not be read. Paste it in the "One-time API key" box above or click Edit to save it again.'
+          : 'Paste your API key in the "One-time API key" box above (or click Edit to save it).',
       });
       return;
     }
@@ -1197,14 +1356,16 @@ adminRouter.post('/providers/:id/balance', async (req, res) => {
     const result = await callUpstreamProvider(provider.apiUrl, key, 'balance');
     res.json({ balance: result });
   } catch (error) {
-    console.error('POST /api/admin/providers/:id/balance failed:', error);
-    res.status(502).json({
-      error: error instanceof Error ? error.message : 'Unable to check provider balance.',
-    });
+    const msg = error instanceof Error ? error.message : 'Unable to check provider balance.';
+    const isProviderRejection = /rejected this key|invalid\s*api\s*key|timed out|returned http/i.test(msg);
+    if (!isProviderRejection) {
+      console.warn('POST /api/admin/providers/:id/balance warning:', msg);
+    }
+    res.status(isProviderRejection ? 400 : 502).json({ error: msg });
   }
 });
 
-adminRouter.post('/providers/:id/fetch-services', async (req, res) => {
+adminRouter.post('/providers/:id/fetch-services', requireAdminPermission('providers'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid provider ID.' });
@@ -1218,10 +1379,12 @@ adminRouter.post('/providers/:id/fetch-services', async (req, res) => {
       res.status(404).json({ error: 'Provider not found.' });
       return;
     }
-    const key = resolveProviderKey(provider.apiKeyEnvVar, overrideKey);
+    const { key, decryptFailed } = resolveProviderKey(provider, overrideKey);
     if (!key) {
       res.status(400).json({
-        error: `No API key found in server env "${provider.apiKeyEnvVar}". Set it in Secrets or paste a one-time key to fetch live services.`,
+        error: decryptFailed
+          ? 'Saved API key could not be read. Paste it in the "One-time API key" box above or click Edit to save it again.'
+          : 'Paste your API key in the "One-time API key" box above (or click Edit to save it).',
       });
       return;
     }
@@ -1291,10 +1454,12 @@ adminRouter.post('/providers/:id/fetch-services', async (req, res) => {
       services: normalized,
     });
   } catch (error) {
-    console.error('POST /api/admin/providers/:id/fetch-services failed:', error);
-    res.status(502).json({
-      error: error instanceof Error ? error.message : 'Unable to fetch services from provider.',
-    });
+    const msg = error instanceof Error ? error.message : 'Unable to fetch services from provider.';
+    const isProviderRejection = /rejected this key|invalid\s*api\s*key|timed out|returned http/i.test(msg);
+    if (!isProviderRejection) {
+      console.warn('POST /api/admin/providers/:id/fetch-services warning:', msg);
+    }
+    res.status(isProviderRejection ? 400 : 502).json({ error: msg });
   }
 });
 
@@ -1318,7 +1483,7 @@ const importServicesSchema = z.object({
     .max(2500),
 });
 
-adminRouter.post('/providers/:id/import-services', async (req, res) => {
+adminRouter.post('/providers/:id/import-services', requireAdminPermission('providers'), async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid provider ID.' });
@@ -1454,7 +1619,7 @@ const bulkServiceActionSchema = z.object({
   categoryId: z.number().int().positive().optional(),
 });
 
-adminRouter.post('/services/bulk-action', async (req, res) => {
+adminRouter.post('/services/bulk-action', requireAdminPermission('services'), async (req, res) => {
   const parsed = bulkServiceActionSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk action payload.' });
@@ -1521,7 +1686,7 @@ adminRouter.post('/services/bulk-action', async (req, res) => {
 });
 
 // Maintenance Tool 1: Auto-categorize services dumped into "General" by inferred platform
-adminRouter.post('/tools/auto-categorize-general', async (_req, res) => {
+adminRouter.post('/tools/auto-categorize-general', requireAdminPermission('tools'), async (_req, res) => {
   try {
     const result = await db.transaction(async (tx) => {
       const allCats = await tx
@@ -1614,7 +1779,7 @@ adminRouter.post('/tools/auto-categorize-general', async (_req, res) => {
 });
 
 // Maintenance Tool 2: Purge expired / already-used password reset tokens
-adminRouter.post('/tools/purge-reset-tokens', async (_req, res) => {
+adminRouter.post('/tools/purge-reset-tokens', requireAdminPermission('tools'), async (_req, res) => {
   try {
     const deleted = await db
       .delete(passwordResetTokens)
@@ -1630,7 +1795,7 @@ adminRouter.post('/tools/purge-reset-tokens', async (_req, res) => {
 });
 
 // Maintenance Tool 3: Delete empty categories (0 services)
-adminRouter.post('/tools/delete-empty-categories', async (_req, res) => {
+adminRouter.post('/tools/delete-empty-categories', requireAdminPermission('tools'), async (_req, res) => {
   try {
     const usedRows = await db
       .selectDistinct({ categoryId: services.categoryId })
@@ -1656,7 +1821,7 @@ adminRouter.post('/tools/delete-empty-categories', async (_req, res) => {
 });
 
 // Maintenance Tool 4: Disable broken services (rate <= 0 or minQty > maxQty)
-adminRouter.post('/tools/disable-invalid-services', async (_req, res) => {
+adminRouter.post('/tools/disable-invalid-services', requireAdminPermission('tools'), async (_req, res) => {
   try {
     const disabled = await db
       .update(services)
@@ -1673,7 +1838,7 @@ adminRouter.post('/tools/disable-invalid-services', async (_req, res) => {
 });
 
 // Maintenance Tool 5: Disable duplicate services (same provider + name + category, keeps lowest ID)
-adminRouter.post('/tools/disable-duplicate-services', async (_req, res) => {
+adminRouter.post('/tools/disable-duplicate-services', requireAdminPermission('tools'), async (_req, res) => {
   try {
     const allSvcs = await db
       .select({
@@ -1715,6 +1880,183 @@ adminRouter.post('/tools/disable-duplicate-services', async (_req, res) => {
   } catch (error) {
     console.error('POST /api/admin/tools/disable-duplicate-services failed:', error);
     res.status(500).json({ error: 'Unable to scan duplicate services.' });
+  }
+});
+
+// ---------- Super Admin-Only: Manage Sub-Admins & Permissions ----------
+const permissionEnum = z.enum(ALL_ADMIN_PERMISSIONS as [AdminPermission, ...AdminPermission[]]);
+
+const createSubAdminSchema = z.object({
+  mode: z.enum(['create', 'promote']).default('create'),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters.').max(80).optional(),
+  email: z.string().trim().email('Enter a valid email address.').max(160),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128).optional(),
+  permissions: z.array(permissionEnum).min(1, 'Select at least one admin section.'),
+});
+
+const updateSubAdminSchema = z.object({
+  permissions: z.array(permissionEnum).min(1, 'Select at least one admin section.'),
+  status: z.enum(['active', 'suspended']).optional(),
+});
+
+adminRouter.post('/admins', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = createSubAdminSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sub-admin details.' });
+    return;
+  }
+
+  const normalizedEmail = parsed.data.email.trim().toLowerCase();
+  const uniquePerms = Array.from(new Set(parsed.data.permissions));
+
+  try {
+    const [existing] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+
+    if (parsed.data.mode === 'promote') {
+      if (!existing) {
+        res.status(404).json({
+          error: `No account found for ${normalizedEmail}. Switch to "Create New" to add them.`,
+        });
+        return;
+      }
+      if (existing.role === 'admin') {
+        res.status(400).json({ error: 'This account is already a Super Admin with full access.' });
+        return;
+      }
+      const [updated] = await db
+        .update(users)
+        .set({
+          role: 'subadmin',
+          adminPermissions: JSON.stringify(uniquePerms),
+          status: 'active',
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, existing.id))
+        .returning();
+      res.status(200).json({ admin: sanitizeUser(updated) });
+      return;
+    }
+
+    if (existing) {
+      res.status(409).json({
+        error: `${normalizedEmail} already exists. Use "Promote Existing" to make them a sub-admin.`,
+      });
+      return;
+    }
+    if (!parsed.data.name || !parsed.data.password) {
+      res.status(400).json({
+        error: 'Name and password (at least 8 characters) are required for a new sub-admin.',
+      });
+      return;
+    }
+
+    const passwordHash = await hashPassword(parsed.data.password);
+    const uid = `subadmin_${crypto.randomBytes(12).toString('hex')}`;
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid,
+        email: normalizedEmail,
+        name: parsed.data.name,
+        passwordHash,
+        role: 'subadmin',
+        adminPermissions: JSON.stringify(uniquePerms),
+        balance: '0.0000',
+        totalSpent: '0.0000',
+        currency: 'PHP',
+        status: 'active',
+      })
+      .returning();
+
+    res.status(201).json({ admin: sanitizeUser(created) });
+  } catch (error) {
+    console.error('POST /api/admin/admins failed:', error);
+    res.status(500).json({ error: 'Unable to save sub-admin account.' });
+  }
+});
+
+adminRouter.patch('/admins/:id', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid admin ID.' });
+    return;
+  }
+  const parsed = updateSubAdminSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid permissions update.' });
+    return;
+  }
+  if (id === req.authUser!.id) {
+    res.status(400).json({ error: 'You cannot modify your own Super Admin access here.' });
+    return;
+  }
+
+  try {
+    const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Admin account not found.' });
+      return;
+    }
+    if (target.role === 'admin') {
+      res.status(400).json({ error: 'Super Admin permissions cannot be restricted.' });
+      return;
+    }
+    const uniquePerms = Array.from(new Set(parsed.data.permissions));
+    const [updated] = await db
+      .update(users)
+      .set({
+        role: 'subadmin',
+        adminPermissions: JSON.stringify(uniquePerms),
+        ...(parsed.data.status ? { status: parsed.data.status } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    res.json({ admin: sanitizeUser(updated) });
+  } catch (error) {
+    console.error('PATCH /api/admin/admins/:id failed:', error);
+    res.status(500).json({ error: 'Unable to update sub-admin permissions.' });
+  }
+});
+
+adminRouter.delete('/admins/:id', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid admin ID.' });
+    return;
+  }
+  if (id === req.authUser!.id) {
+    res.status(400).json({ error: 'You cannot remove your own Super Admin role.' });
+    return;
+  }
+
+  try {
+    const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (target.role === 'admin') {
+      res.status(400).json({ error: 'Super Admin accounts cannot be removed here.' });
+      return;
+    }
+    const [updated] = await db
+      .update(users)
+      .set({
+        role: 'user',
+        adminPermissions: '[]',
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    res.json({ admin: sanitizeUser(updated) });
+  } catch (error) {
+    console.error('DELETE /api/admin/admins/:id failed:', error);
+    res.status(500).json({ error: 'Unable to remove sub-admin role.' });
   }
 });
 

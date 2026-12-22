@@ -31,6 +31,7 @@ import {
   SESSION_COOKIE_NAME,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { hasAdminPermission } from './src/lib/admin-permissions.ts';
 import {
   generateApiKey,
   generatePasswordResetToken,
@@ -793,8 +794,8 @@ const replyTicketSchema = z.object({
 
 app.get('/api/tickets', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const isAdmin = req.authUser!.role === 'admin';
-    const items = await getTicketsWithMessages(isAdmin && req.query['scope'] === 'all' ? undefined : req.authUser!.id);
+    const isTicketStaff = hasAdminPermission(req.authUser!, 'tickets');
+    const items = await getTicketsWithMessages(isTicketStaff && req.query['scope'] === 'all' ? undefined : req.authUser!.id);
     res.json({ tickets: items });
   } catch (error: unknown) {
     console.error('GET /api/tickets failed:', error);
@@ -859,7 +860,7 @@ app.post('/api/tickets/:id/reply', requireAuth, async (req: AuthRequest, res) =>
       return;
     }
 
-    const isAdmin = req.authUser!.role === 'admin';
+    const isAdmin = hasAdminPermission(req.authUser!, 'tickets');
     if (!isAdmin && ticket.userId !== req.authUser!.id) {
       res.status(403).json({ error: 'You cannot reply to this ticket.' });
       return;

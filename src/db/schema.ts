@@ -15,7 +15,8 @@ export const users = pgTable('users', {
   email: text('email').notNull().unique(),
   name: text('name').notNull(),
   passwordHash: text('password_hash'),
-  role: text('role').notNull().default('user'), // 'user' | 'admin'
+  role: text('role').notNull().default('user'), // 'user' | 'subadmin' | 'admin'
+  adminPermissions: text('admin_permissions').notNull().default('[]'),
   balance: numeric('balance', { precision: 12, scale: 4 }).notNull().default('0.0000'),
   totalSpent: numeric('total_spent', { precision: 12, scale: 4 }).notNull().default('0.0000'),
   apiKeyHash: text('api_key_hash').unique(),
@@ -156,6 +157,8 @@ export const providerConfigs = pgTable('provider_configs', {
   name: text('name').notNull(),
   apiUrl: text('api_url').notNull(),
   apiKeyEnvVar: text('api_key_env_var').notNull().default('UPSTREAM_PROVIDER_KEY'),
+  encryptedApiKey: text('encrypted_api_key'),
+  apiKeyHint: text('api_key_hint'),
   currency: text('currency').notNull().default('USD'),
   exchangeRate: numeric('exchange_rate', { precision: 10, scale: 4 }).notNull().default('58.0000'),
   markupPercent: numeric('markup_percent', { precision: 6, scale: 2 }).notNull().default('25.00'),
@@ -183,6 +186,9 @@ export const siteSettings = pgTable('site_settings', {
   siteTagline: text('site_tagline').notNull().default('Social Media Marketing Panel'),
   supportEmail: text('support_email').notNull().default('support@proboostph.shop'),
   allowRegistration: boolean('allow_registration').notNull().default(true),
+  androidApkUrl: text('android_apk_url').notNull().default(''),
+  androidApkVersion: text('android_apk_version').notNull().default('1.0.0'),
+  androidApkNotes: text('android_apk_notes').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

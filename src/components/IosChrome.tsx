@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatPHP, formatRate } from '../lib/api-client.ts';
+import { isStaffAdmin } from '../lib/admin-permissions.ts';
 import type {
   AdminOverviewResponse,
   DashboardResponse,
@@ -50,7 +51,7 @@ export function DynamicIsland({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [expanded]);
 
-  const isAdmin = user.role === 'admin';
+  const isAdmin = isStaffAdmin(user);
   const activeOrders = dashboard
     ? dashboard.stats.counts.pending + dashboard.stats.counts.inProgress
     : 0;

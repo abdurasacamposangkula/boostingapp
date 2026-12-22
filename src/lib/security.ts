@@ -123,3 +123,54 @@ export function isSameOriginRequest(req: { headers: Record<string, string | stri
     return false;
   }
 }
+
+let ephemeralProviderKey: Buffer | null = null;
+
+function getProviderCipherKey(): Buffer {
+  const configured =
+    process.env['PROVIDER_ENCRYPTION_KEY']?.trim() ||
+    process.env['SESSION_SECRET']?.trim() ||
+    process.env['SQL_PASSWORD']?.trim() ||
+    process.env['SQL_ADMIN_PASSWORD']?.trim();
+  if (configured) {
+    return crypto.createHash('sha256').update(configured).digest();
+  }
+  if (!ephemeralProviderKey) {
+    ephemeralProviderKey = crypto.randomBytes(32);
+  }
+  return ephemeralProviderKey;
+}
+
+export function maskApiKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '••••';
+  return `••••${trimmed.slice(-4)}`;
+}
+
+export function encryptProviderSecret(plainText: string): string {
+  const key = getProviderCipherKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+export function decryptProviderSecret(payload: string): string | null {
+  try {
+    const parts = payload.split(':');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const [, ivB64, tagB64, dataB64] = parts;
+    if (!ivB64 || !tagB64 || !dataB64) return null;
+    const key = getProviderCipherKey();
+    const iv = Buffer.from(ivB64, 'base64');
+    const tag = Buffer.from(tagB64, 'base64');
+    const data = Buffer.from(dataB64, 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}

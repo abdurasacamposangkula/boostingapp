@@ -13,6 +13,7 @@ import {
   transactions,
   users,
 } from './schema.ts';
+import { parseAdminPermissions } from '../lib/admin-permissions.ts';
 
 export const DEFAULT_SITE_SETTINGS = {
   id: 1,
@@ -20,6 +21,9 @@ export const DEFAULT_SITE_SETTINGS = {
   siteTagline: 'Social Media Marketing Panel',
   supportEmail: 'support@proboostph.shop',
   allowRegistration: true,
+  androidApkUrl: '',
+  androidApkVersion: '1.0.0',
+  androidApkNotes: '',
 };
 
 export async function getSiteSettings() {
@@ -307,12 +311,13 @@ export async function getTicketsWithMessages(userId?: number) {
 
 export async function getAdminOverview() {
   try {
-    const allUsers = await db.select({
+    const rawUsers = await db.select({
       id: users.id,
       uid: users.uid,
       email: users.email,
       name: users.name,
       role: users.role,
+      adminPermissions: users.adminPermissions,
       balance: users.balance,
       totalSpent: users.totalSpent,
       apiKeyPrefix: users.apiKeyPrefix,
@@ -320,6 +325,11 @@ export async function getAdminOverview() {
       status: users.status,
       createdAt: users.createdAt,
     }).from(users).orderBy(desc(users.createdAt));
+
+    const allUsers = rawUsers.map((u) => ({
+      ...u,
+      adminPermissions: u.role === 'admin' ? [] : parseAdminPermissions(u.adminPermissions),
+    }));
 
     const allOrders = await db
       .select({
@@ -377,10 +387,27 @@ export async function getAdminOverview() {
       .from(serviceCategories)
       .orderBy(asc(serviceCategories.sortOrder), asc(serviceCategories.name));
 
-    const providers = await db
+    const rawProviders = await db
       .select()
       .from(providerConfigs)
       .orderBy(asc(providerConfigs.id));
+
+    const providers = rawProviders.map((p) => {
+      const envVal = p.apiKeyEnvVar ? process.env[p.apiKeyEnvVar]?.trim() : '';
+      return {
+        id: p.id,
+        name: p.name,
+        apiUrl: p.apiUrl,
+        apiKeyEnvVar: p.apiKeyEnvVar,
+        hasApiKey: Boolean(p.encryptedApiKey || envVal),
+        apiKeyHint: p.apiKeyHint ?? (envVal ? 'ENV' : null),
+        currency: p.currency,
+        exchangeRate: p.exchangeRate,
+        markupPercent: p.markupPercent,
+        isActive: p.isActive,
+        lastSyncedAt: p.lastSyncedAt ? new Date(p.lastSyncedAt).toISOString() : null,
+      };
+    });
 
     const allAnnouncements = await db
       .select()

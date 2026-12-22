@@ -662,6 +662,9 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
   const [siteTagline, setSiteTagline] = useState(settings.siteTagline);
   const [supportEmail, setSupportEmail] = useState(settings.supportEmail);
   const [allowRegistration, setAllowRegistration] = useState(settings.allowRegistration);
+  const [androidApkUrl, setAndroidApkUrl] = useState(settings.androidApkUrl ?? '');
+  const [androidApkVersion, setAndroidApkVersion] = useState(settings.androidApkVersion ?? '1.0.0');
+  const [androidApkNotes, setAndroidApkNotes] = useState(settings.androidApkNotes ?? '');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -669,7 +672,18 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     setSiteTagline(settings.siteTagline);
     setSupportEmail(settings.supportEmail);
     setAllowRegistration(settings.allowRegistration);
-  }, [settings.siteName, settings.siteTagline, settings.supportEmail, settings.allowRegistration]);
+    setAndroidApkUrl(settings.androidApkUrl ?? '');
+    setAndroidApkVersion(settings.androidApkVersion ?? '1.0.0');
+    setAndroidApkNotes(settings.androidApkNotes ?? '');
+  }, [
+    settings.siteName,
+    settings.siteTagline,
+    settings.supportEmail,
+    settings.allowRegistration,
+    settings.androidApkUrl,
+    settings.androidApkVersion,
+    settings.androidApkNotes,
+  ]);
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -682,10 +696,13 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           siteTagline: siteTagline.trim(),
           supportEmail: supportEmail.trim(),
           allowRegistration,
+          androidApkUrl: androidApkUrl.trim(),
+          androidApkVersion: androidApkVersion.trim() || '1.0.0',
+          androidApkNotes: androidApkNotes.trim(),
         }),
       });
       onUpdated(res.settings);
-      onNotify(`Website & app branding updated to "${res.settings.siteName}".`);
+      onNotify(`Saved branding & Android APK settings for "${res.settings.siteName}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save site settings.', true);
     } finally {
@@ -697,16 +714,16 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     <div className="max-w-2xl space-y-5">
       <div>
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-          Website & App Branding
+          Website, App Branding & Android APK Download
         </h3>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Changes apply immediately across the landing page, sign-in dialog, sidebar, mobile app header, and browser tab title.
+          Changes apply immediately across the landing page, sign-in dialog, sidebar, Android APK download page, and browser tab title.
         </p>
       </div>
 
       <form
         onSubmit={handleSave}
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs"
+        className="ios-glass-card rounded-[24px] p-5 space-y-4 text-xs"
       >
         <div>
           <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -752,7 +769,7 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           />
         </div>
 
-        <label className="flex items-start gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 cursor-pointer">
+        <label className="flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 cursor-pointer">
           <input
             type="checkbox"
             checked={allowRegistration}
@@ -769,7 +786,61 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           </div>
         </label>
 
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-4">
+        {/* Android APK Download Section */}
+        <div className="pt-3 border-t border-slate-200/70 dark:border-white/10 space-y-3">
+          <div>
+            <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+              Android APK for Download (User Dashboard)
+            </h4>
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Paste your direct HTTPS APK link (GitHub Releases, Google Drive, MediaFire, or server URL) so users can download your app right from their dashboard.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                APK Download Link (HTTPS)
+              </label>
+              <input
+                type="url"
+                maxLength={500}
+                value={androidApkUrl}
+                onChange={(e) => setAndroidApkUrl(e.target.value)}
+                placeholder="https://github.com/you/repo/releases/latest/download/app-debug.apk"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                App Version
+              </label>
+              <input
+                maxLength={40}
+                value={androidApkVersion}
+                onChange={(e) => setAndroidApkVersion(e.target.value)}
+                placeholder="1.0.0"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              Download Note / Release Info (optional)
+            </label>
+            <input
+              maxLength={500}
+              value={androidApkNotes}
+              onChange={(e) => setAndroidApkNotes(e.target.value)}
+              placeholder="e.g. Works on Android 8.0+. Fast order tracking & instant balance sync."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-4">
           <span className="text-slate-500 dark:text-slate-400">Live Header Preview</span>
           <span className="font-display text-sm font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
             {siteName.trim() || 'PROBOOSTPH'}
@@ -780,10 +851,10 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
+            className="ios-press inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-            <span>Save Branding & Settings</span>
+            <span>Save Branding & APK Settings</span>
           </button>
         </div>
       </form>
