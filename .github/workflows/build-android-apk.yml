@@ -36,6 +36,21 @@ jobs:
             npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
+      - name: Validate API base URL
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          if [ -z "$VITE_API_BASE_URL" ]; then
+            echo "::error::Missing GitHub Secret VITE_API_BASE_URL. Set it in Settings -> Secrets and variables -> Actions to your live HTTPS server URL (without /api or /api/v2)."
+            exit 1
+          fi
+          case "$VITE_API_BASE_URL" in
+            */api|*/api/|*/api/v*|*/api/v*/)
+              echo "::error::VITE_API_BASE_URL should be your app server origin only (example: https://your-app.run.app), NOT an /api/v2 endpoint."
+              exit 1
+              ;;
+          esac
+
       - name: Build web assets for Capacitor
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}

@@ -36,8 +36,6 @@ function resolveApiBase(): string {
   return configured;
 }
 
-const API_BASE = resolveApiBase();
-
 let inMemorySessionToken: string | null = null;
 
 export function setSessionToken(token: string | null) {
@@ -92,9 +90,10 @@ export async function apiRequest<T = unknown>(
   let lastError: unknown = null;
   const maxAttempts = isIdempotent ? RETRY_DELAYS_MS.length + 1 : 1;
 
+  const apiBase = resolveApiBase();
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      response = await fetch(`${API_BASE}${path}`, {
+      response = await fetch(`${apiBase}${path}`, {
         ...fetchOptions,
         headers,
         credentials: skipAuth ? 'same-origin' : 'include',
@@ -146,7 +145,7 @@ export async function apiRequest<T = unknown>(
         ));
     if (contentType.includes('text/html') || !isJson) {
       throw new Error(
-        isNativeApp && !API_BASE
+        isNativeApp && !apiBase
           ? 'This mobile app build has no API server URL configured. Set the VITE_API_BASE_URL secret to your live server URL and rebuild the APK.'
           : 'Unable to reach the API server (received a web page instead of JSON). Please verify the backend is running and VITE_API_BASE_URL is set properly.',
       );
