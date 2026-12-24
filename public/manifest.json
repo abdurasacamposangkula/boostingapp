@@ -1,0 +1,17 @@
+{
+  "name": "CHOCOPH — Social Media Boosting Panel",
+  "short_name": "CHOCOPH",
+  "description": "Fast social media boosting orders, wallet funding, and live order tracking.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070B14",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/chocoph-icon.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

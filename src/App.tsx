@@ -55,7 +55,7 @@ import type {
 
 const DEFAULT_SITE_SETTINGS: SiteSettings = {
   id: 1,
-  siteName: 'PROBOOSTPH',
+  siteName: 'CHOCOPH',
   siteTagline: 'Social Media Marketing Panel',
   supportEmail: 'support@proboostph.shop',
   allowRegistration: true,
@@ -395,9 +395,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigate('overview')}
-            className="font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate"
+            className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate"
           >
-            {siteSettings.siteName}
+            <img
+              src="/chocoph-icon.jpg"
+              alt={`${siteSettings.siteName} app icon`}
+              className="h-8 w-8 rounded-xl object-cover shadow-sm ring-1 ring-black/10 dark:ring-white/15 shrink-0"
+            />
+            <span className="truncate">{siteSettings.siteName}</span>
           </button>
         </div>
 
@@ -461,8 +466,13 @@ export default function App() {
           />
           <div className="relative flex w-68 max-w-[82vw] flex-col ios-glass-chrome border-r">
             <div className="flex h-16 items-center justify-between px-5 border-b border-slate-200/60 dark:border-white/10">
-              <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
-                {siteSettings.siteName}
+              <span className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                <img
+                  src="/chocoph-icon.jpg"
+                  alt={`${siteSettings.siteName} app icon`}
+                  className="h-8 w-8 rounded-xl object-cover shadow-sm ring-1 ring-black/10 dark:ring-white/15 shrink-0"
+                />
+                <span className="truncate">{siteSettings.siteName}</span>
               </span>
               <button
                 type="button"

@@ -38,6 +38,8 @@ import {
   ReceiptText,
   Wrench,
   ShieldCheck,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { apiRequest, formatPHP } from '../lib/api-client.ts';
 import { hasAdminPermission, isSuperAdmin, type AdminPermission } from '../lib/admin-permissions.ts';
@@ -84,6 +86,8 @@ export function AdminPanelView({
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<number>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<'Processing' | 'In Progress' | 'Completed' | 'Canceled'>('Processing');
   const [runningBulkOrders, setRunningBulkOrders] = useState(false);
+  const [sendingOrderId, setSendingOrderId] = useState<number | null>(null);
+  const [syncingOrderId, setSyncingOrderId] = useState<number | null>(null);
   const [editingOrder, setEditingOrder] = useState<{
     id: number;
     status: string;
@@ -95,8 +99,10 @@ export function AdminPanelView({
   } | null>(null);
 
   // Users manager state
+  const USERS_PER_PAGE = 50;
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('All');
+  const [userPage, setUserPage] = useState(1);
   const [adjustUser, setAdjustUser] = useState<UserProfile | null>(null);
   const [adjustAmount, setAdjustAmount] = useState('500');
   const [adjustReason, setAdjustReason] = useState('Manual balance credit');
@@ -128,17 +134,27 @@ export function AdminPanelView({
 
   const filteredUsers = useMemo(() => {
     if (!overview) return [];
-    const q = userSearch.trim().toLowerCase();
+    const rawQ = userSearch.trim().toLowerCase();
+    const q = rawQ.startsWith('@') ? rawQ.slice(1) : rawQ;
     return overview.users.filter((u) => {
       const okRole = userRoleFilter === 'All' || u.role === userRoleFilter;
+      const username = (u.email.split('@')[0] ?? '').toLowerCase();
       const okQ =
         !q ||
         String(u.id).includes(q) ||
+        username.includes(q) ||
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q);
       return okRole && okQ;
     });
   }, [overview, userSearch, userRoleFilter]);
+
+  const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE));
+  const safeUserPage = Math.min(userPage, totalUserPages);
+  const pagedUsers = useMemo(() => {
+    const start = (safeUserPage - 1) * USERS_PER_PAGE;
+    return filteredUsers.slice(start, start + USERS_PER_PAGE);
+  }, [filteredUsers, safeUserPage]);
 
   if (loading && !overview) {
     return (
@@ -209,6 +225,37 @@ export function AdminPanelView({
       notify(err instanceof Error ? err.message : 'Bulk order update failed.', true);
     } finally {
       setRunningBulkOrders(false);
+    }
+  }
+
+  async function sendOrderToProvider(orderId: number) {
+    setSendingOrderId(orderId);
+    try {
+      const res = await apiRequest<{ order: OrderItem }>(`/api/admin/orders/${orderId}/send-provider`, {
+        method: 'POST',
+      });
+      notify(`Order #${orderId} sent to ${res.order.providerName ?? 'provider'} (Remote #${res.order.providerOrderId}).`);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to send order to provider.', true);
+      onRefresh();
+    } finally {
+      setSendingOrderId(null);
+    }
+  }
+
+  async function syncOrderStatus(orderId: number) {
+    setSyncingOrderId(orderId);
+    try {
+      const res = await apiRequest<{ order: OrderItem }>(`/api/admin/orders/${orderId}/sync-status`, {
+        method: 'POST',
+      });
+      notify(`Order #${orderId} synced: ${res.order.status} (Remains: ${res.order.remains}).`);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to sync order status.', true);
+    } finally {
+      setSyncingOrderId(null);
     }
   }
 
@@ -729,17 +776,33 @@ export function AdminPanelView({
                             )}
                           </button>
                         </td>
-                        <td className="py-3 px-3 font-mono text-slate-500">#{o.id}</td>
+                        <td className="py-3 px-3 font-mono text-slate-500">
+                          <div>#{o.id}</div>
+                          {o.providerOrderId ? (
+                            <div className="text-[10px] text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              {o.providerName || 'API'} #{o.providerOrderId}
+                            </div>
+                          ) : o.providerName && o.providerName !== 'Direct' ? (
+                            <div className="text-[10px] text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                              Not sent ({o.providerName})
+                            </div>
+                          ) : null}
+                        </td>
                         <td className="py-3 px-3">
                           <div className="font-medium text-slate-900 dark:text-white">{o.userName}</div>
                           <div className="text-slate-400">{o.userEmail}</div>
                         </td>
-                        <td className="py-3 px-3 max-w-[240px]">
+                        <td className="py-3 px-3 max-w-[260px]">
                           <div className="font-medium truncate">{o.serviceName}</div>
                           <div className="text-slate-500 truncate">{o.link}</div>
                           {o.refillRequested && (
                             <div className="text-amber-700 dark:text-amber-400 font-medium">
                               Refill requested
+                            </div>
+                          )}
+                          {o.providerError && (
+                            <div className="mt-0.5 text-[10px] text-rose-600 dark:text-rose-400 truncate" title={o.providerError}>
+                              {o.providerError}
                             </div>
                           )}
                         </td>
@@ -752,11 +815,42 @@ export function AdminPanelView({
                         <td className="py-3 px-3">
                           <StatusText status={o.status} />
                         </td>
-                        <td className="py-3 px-3 text-right">
+                        <td className="py-3 px-3 text-right whitespace-nowrap space-x-1.5">
+                          {o.providerOrderId ? (
+                            <button
+                              type="button"
+                              disabled={syncingOrderId === o.id}
+                              onClick={() => void syncOrderStatus(o.id)}
+                              title="Sync status from provider"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              {syncingOrderId === o.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3 w-3" />
+                              )}
+                              <span>Sync</span>
+                            </button>
+                          ) : o.status !== 'Canceled' && o.providerName !== 'Direct' ? (
+                            <button
+                              type="button"
+                              disabled={sendingOrderId === o.id}
+                              onClick={() => void sendOrderToProvider(o.id)}
+                              title="Send order to API provider"
+                              className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              {sendingOrderId === o.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <CloudDownload className="h-3 w-3" />
+                              )}
+                              <span>Send</span>
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => openOrderEditor(o)}
-                            className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+                            className="inline-flex items-center p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -805,6 +899,7 @@ export function AdminPanelView({
         <AdminPaymentsTab
           transactions={overview.transactions}
           paymentMethods={overview.paymentMethods}
+          isSuperAdmin={owner}
           onRefresh={onRefresh}
           onNotify={notify}
         />
@@ -815,27 +910,49 @@ export function AdminPanelView({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-60">
+              <div className="relative w-64 sm:w-72">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="Search name, email, ID..."
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-8 pr-3 text-xs"
+                  onChange={(e) => {
+                    setUserSearch(e.target.value);
+                    setUserPage(1);
+                  }}
+                  placeholder="Search @username, Gmail, name, ID..."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-8 pr-8 text-xs"
                 />
+                {userSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setUserSearch('');
+                      setUserPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               <select
                 value={userRoleFilter}
-                onChange={(e) => setUserRoleFilter(e.target.value)}
+                onChange={(e) => {
+                  setUserRoleFilter(e.target.value);
+                  setUserPage(1);
+                }}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
               >
-                <option value="All">All Roles</option>
-                <option value="user">Members</option>
-                <option value="subadmin">Sub-Admins</option>
-                <option value="admin">Super Admins</option>
+                <option value="All">All Roles ({overview.users.length.toLocaleString()})</option>
+                <option value="user">Members ({overview.users.filter((u) => u.role === 'user').length.toLocaleString()})</option>
+                <option value="subadmin">Sub-Admins ({overview.users.filter((u) => u.role === 'subadmin').length.toLocaleString()})</option>
+                <option value="admin">Super Admins ({overview.users.filter((u) => u.role === 'admin').length.toLocaleString()})</option>
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="ios-glass-card rounded-full px-3 py-1.5 font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                {filteredUsers.length.toLocaleString()} {filteredUsers.length === 1 ? 'user' : 'users'}
+              </span>
               <span className="ios-glass-card rounded-full px-3 py-1.5 font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
                 Wallet Liability: {formatPHP(overview.users.reduce((acc, u) => acc + (Number(u.balance) || 0), 0))}
               </span>
@@ -961,11 +1078,25 @@ export function AdminPanelView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredUsers.map((u) => (
+                {pagedUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 px-4 text-center text-slate-500">
+                      No users matched &ldquo;{userSearch}&rdquo;. Try another username or Gmail address.
+                    </td>
+                  </tr>
+                ) : (
+                  pagedUsers.map((u) => {
+                    const username = u.email.split('@')[0] ?? u.name;
+                    return (
                   <tr key={u.id}>
                     <td className="py-3 px-4 font-mono">#{u.id}</td>
                     <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900 dark:text-white">{u.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-slate-900 dark:text-white">{u.name}</span>
+                        <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                          @{username}
+                        </span>
+                      </div>
                       <div className="text-slate-400">{u.email}</div>
                     </td>
                     <td className="py-3 px-4 capitalize">{u.role}</td>
@@ -1030,10 +1161,52 @@ export function AdminPanelView({
                       )}
                     </td>
                   </tr>
-                ))}
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
+
+          {filteredUsers.length > USERS_PER_PAGE && (
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+              <span>
+                Showing{' '}
+                <strong className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {((safeUserPage - 1) * USERS_PER_PAGE + 1).toLocaleString()}–
+                  {Math.min(safeUserPage * USERS_PER_PAGE, filteredUsers.length).toLocaleString()}
+                </strong>{' '}
+                of{' '}
+                <strong className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {filteredUsers.length.toLocaleString()}
+                </strong>{' '}
+                users
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeUserPage <= 1}
+                  onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Prev</span>
+                </button>
+                <span className="font-mono tabular-nums px-1.5">
+                  Page {safeUserPage} / {totalUserPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeUserPage >= totalUserPages}
+                  onClick={() => setUserPage((p) => Math.min(totalUserPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

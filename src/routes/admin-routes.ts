@@ -36,6 +36,11 @@ import {
   maskApiKey,
 } from '../lib/security.ts';
 import {
+  fetchOrderStatusFromProvider,
+  findActiveProviderByName,
+  submitOrderToProvider,
+} from '../lib/provider-api.ts';
+import {
   ALL_ADMIN_PERMISSIONS,
   hasAdminPermission,
   isSuperAdmin,
@@ -423,6 +428,169 @@ adminRouter.patch('/orders/:id', requireAdminPermission('orders'), async (req, r
   } catch (error) {
     console.error('PATCH /api/admin/orders/:id failed:', error);
     res.status(500).json({ error: 'Unable to update order.' });
+  }
+});
+
+// Send an existing unsent local order to its linked upstream API provider
+adminRouter.post('/orders/:id/send-provider', requireAdminPermission('orders'), async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+
+  try {
+    const [order] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.providerOrderId) {
+      res.status(400).json({ error: `Order #${order.id} was already sent (Provider ID #${order.providerOrderId}).` });
+      return;
+    }
+    if (order.status === 'Canceled') {
+      res.status(400).json({ error: 'Cannot send a canceled order to the provider.' });
+      return;
+    }
+
+    const [svc] = await db.select().from(services).where(eq(services.id, order.serviceId)).limit(1);
+    if (!svc || !svc.providerServiceId || svc.providerName === 'Direct') {
+      res.status(400).json({ error: 'This service is not linked to an upstream API provider.' });
+      return;
+    }
+
+    const forward = await submitOrderToProvider({
+      providerName: svc.providerName,
+      providerServiceId: svc.providerServiceId,
+      serviceType: svc.serviceType,
+      link: order.link,
+      quantity: order.quantity,
+      comments: order.comments,
+    });
+
+    if (forward.mode === 'forwarded') {
+      const [updated] = await db
+        .update(orders)
+        .set({
+          providerName: forward.providerName,
+          providerOrderId: forward.providerOrderId,
+          providerError: null,
+          status: order.status === 'Pending' ? 'Processing' : order.status,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, order.id))
+        .returning();
+      res.json({ order: updated });
+      return;
+    }
+
+    if (forward.mode === 'local') {
+      res.status(400).json({ error: 'Service is not linked to an upstream API provider.' });
+      return;
+    }
+
+    await db
+      .update(orders)
+      .set({
+        providerName: forward.providerName,
+        providerError: forward.error,
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, order.id));
+
+    res.status(400).json({ error: forward.error });
+  } catch (error) {
+    console.error('POST /api/admin/orders/:id/send-provider failed:', error);
+    res.status(500).json({ error: 'Unable to send order to provider.' });
+  }
+});
+
+// Sync live order status from upstream API provider
+adminRouter.post('/orders/:id/sync-status', requireAdminPermission('orders'), async (req, res) => {
+  const id = Number(req.params['id']);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+
+  try {
+    const [order] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!order.providerOrderId) {
+      res.status(400).json({ error: 'Order has not been sent to a provider yet.' });
+      return;
+    }
+    const provider = await findActiveProviderByName(order.providerName);
+    if (!provider) {
+      res.status(400).json({ error: `No active provider found matching "${order.providerName ?? ''}".` });
+      return;
+    }
+
+    const remote = await fetchOrderStatusFromProvider(provider, order.providerOrderId);
+
+    const updatedOrder = await db.transaction(async (tx) => {
+      if (remote.status === 'Canceled' && order.status !== 'Canceled') {
+        const [canceled] = await tx
+          .update(orders)
+          .set({
+            status: 'Canceled',
+            startCount: remote.startCount ?? order.startCount,
+            remains: remote.remains ?? order.remains,
+            providerError: null,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(orders.id, order.id), ne(orders.status, 'Canceled')))
+          .returning();
+
+        if (canceled) {
+          const refundAmount = Number(order.charge).toFixed(4);
+          const [refundedUser] = await tx
+            .update(users)
+            .set({
+              balance: sql`${users.balance} + ${refundAmount}::numeric`,
+              totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundAmount}::numeric)`,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.id, order.userId))
+            .returning();
+
+          if (refundedUser) {
+            await tx.insert(transactions).values({
+              userId: order.userId,
+              type: 'refund',
+              paymentMethod: 'Wallet',
+              referenceNo: `REF-ORD-${order.id}`,
+              amount: refundAmount,
+              balanceAfter: refundedUser.balance,
+              status: 'Completed',
+              notes: `Auto-refund synced from provider for order #${order.id}`,
+            });
+          }
+        }
+        return canceled ?? order;
+      }
+
+      const [updated] = await tx
+        .update(orders)
+        .set({
+          status: remote.status,
+          startCount: remote.startCount ?? order.startCount,
+          remains: remote.status === 'Completed' ? 0 : (remote.remains ?? order.remains),
+          providerError: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, order.id))
+        .returning();
+      return updated ?? order;
+    });
+
+    res.json({ order: updatedOrder });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Unable to sync order status.' });
   }
 });
 
@@ -861,7 +1029,7 @@ const paymentMethodSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-adminRouter.post('/payment-methods', requireAdminPermission('deposits'), async (req, res) => {
+adminRouter.post('/payment-methods', requireAdmin, async (req, res) => {
   const parsed = paymentMethodSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid payment method.' });
@@ -883,7 +1051,7 @@ adminRouter.post('/payment-methods', requireAdminPermission('deposits'), async (
   }
 });
 
-adminRouter.patch('/payment-methods/:id', requireAdminPermission('deposits'), async (req, res) => {
+adminRouter.patch('/payment-methods/:id', requireAdmin, async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid payment method ID.' });
@@ -914,7 +1082,7 @@ adminRouter.patch('/payment-methods/:id', requireAdminPermission('deposits'), as
   }
 });
 
-adminRouter.delete('/payment-methods/:id', requireAdminPermission('deposits'), async (req, res) => {
+adminRouter.delete('/payment-methods/:id', requireAdmin, async (req, res) => {
   const id = Number(req.params['id']);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'Invalid payment method ID.' });

@@ -1,6 +1,6 @@
 const config = {
   appId: 'shop.proboostph.app',
-  appName: 'PROBOOSTPH',
+  appName: 'CHOCOPH',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

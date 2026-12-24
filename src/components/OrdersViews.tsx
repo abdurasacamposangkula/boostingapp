@@ -11,6 +11,12 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatPHP, formatRate } from '../lib/api-client.ts';
 import { StatusText } from './StatusText.tsx';
+import {
+  CORE_SOCIAL_PLATFORMS,
+  SocialPlatformIcon,
+  getShortPlatformLabel,
+  normalizePlatformKey,
+} from './SocialPlatformIcon.tsx';
 import type { OrderItem, ServiceCategory, ServiceItem } from '../types.ts';
 
 interface NewOrderViewProps {
@@ -30,6 +36,7 @@ export function NewOrderView({
   onOrderCreated,
   onGoToWallet,
 }: NewOrderViewProps) {
+  const [selectedPlatform, setSelectedPlatform] = useState<string>('all');
   const [selectedCategoryId, setSelectedCategoryId] = useState<number>(0);
   const [selectedServiceId, setSelectedServiceId] = useState<number>(0);
   const [link, setLink] = useState('');
@@ -41,10 +48,51 @@ export function NewOrderView({
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const platformCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: services.length };
+    for (const s of services) {
+      const k = normalizePlatformKey(s.platform);
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return counts;
+  }, [services]);
+
+  const platformOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ key: string; label: string; count: number }> = [];
+    for (const p of CORE_SOCIAL_PLATFORMS) {
+      const key = normalizePlatformKey(p);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        key,
+        label: getShortPlatformLabel(p),
+        count: platformCounts[key] ?? 0,
+      });
+    }
+    for (const c of categories) {
+      const key = normalizePlatformKey(c.platform);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        key,
+        label: getShortPlatformLabel(c.platform),
+        count: platformCounts[key] ?? 0,
+      });
+    }
+    return list;
+  }, [categories, platformCounts]);
+
+  const filteredCategories = useMemo(() => {
+    if (selectedPlatform === 'all') return categories;
+    return categories.filter((c) => normalizePlatformKey(c.platform) === selectedPlatform);
+  }, [categories, selectedPlatform]);
+
   useEffect(() => {
     if (initialServiceId) {
       const target = services.find((s) => s.id === initialServiceId);
       if (target) {
+        setSelectedPlatform(normalizePlatformKey(target.platform));
         setSelectedCategoryId(target.categoryId);
         setSelectedServiceId(target.id);
         setQuantity(String(target.minQty));
@@ -62,9 +110,34 @@ export function NewOrderView({
     }
   }, [categories, services, initialServiceId, selectedCategoryId]);
 
+  function handleSelectPlatform(platformKey: string) {
+    setSelectedPlatform(platformKey);
+    const matchingCats =
+      platformKey === 'all'
+        ? categories
+        : categories.filter((c) => normalizePlatformKey(c.platform) === platformKey);
+    const nextCat = matchingCats[0];
+    if (nextCat) {
+      setSelectedCategoryId(nextCat.id);
+      const firstSvc = services.find((s) => s.categoryId === nextCat.id);
+      setSelectedServiceId(firstSvc?.id ?? 0);
+      setQuantity(firstSvc ? String(firstSvc.minQty) : '');
+    } else {
+      setSelectedCategoryId(0);
+      setSelectedServiceId(0);
+      setQuantity('');
+    }
+    setServiceSearch('');
+  }
+
   const categoryServices = useMemo(
     () => services.filter((s) => s.categoryId === selectedCategoryId),
     [services, selectedCategoryId],
+  );
+
+  const activeCategory = useMemo(
+    () => categories.find((c) => c.id === selectedCategoryId) ?? null,
+    [categories, selectedCategoryId],
   );
 
   const activeService = useMemo(
@@ -157,29 +230,86 @@ export function NewOrderView({
           </div>
         )}
 
+        {/* Social Media App Icon Picker */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Choose Social Media App
+            </label>
+            <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+              {getShortPlatformLabel(selectedPlatform)}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+            {platformOptions.map((p) => {
+              const active = selectedPlatform === p.key;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => handleSelectPlatform(p.key)}
+                  className={`ios-press group flex flex-col items-center gap-1.5 rounded-2xl border px-1.5 py-2.5 text-center transition-all ${
+                    active
+                      ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-500/15 ring-2 ring-blue-500/25 shadow-sm'
+                      : 'border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.03] hover:bg-slate-100/80 dark:hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <SocialPlatformIcon
+                    platform={p.key}
+                    size="md"
+                    className={active ? 'scale-105 transition-transform' : 'group-hover:scale-105 transition-transform'}
+                  />
+                  <span
+                    className={`w-full truncate text-[10px] font-semibold leading-tight ${
+                      active ? 'text-blue-700 dark:text-blue-300' : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {p.label === 'All Apps' ? 'All' : p.label === 'Twitter / X' ? 'X' : p.label}
+                  </span>
+                  {p.count > 0 && (
+                    <span className="font-mono text-[9px] leading-none text-slate-400 tabular-nums">
+                      {p.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div>
-          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-            Category
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            <SocialPlatformIcon platform={activeCategory?.platform ?? selectedPlatform} size="sm" />
+            <span>Category</span>
           </label>
-          <select
-            value={selectedCategoryId}
-            onChange={(e) => {
-              const nextCatId = Number(e.target.value);
-              setSelectedCategoryId(nextCatId);
-              const firstSvc = services.find((s) => s.categoryId === nextCatId);
-              if (firstSvc) {
-                setSelectedServiceId(firstSvc.id);
-                setQuantity(String(firstSvc.minQty));
-              }
-            }}
-            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            {categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
+          {filteredCategories.length === 0 ? (
+            <div className="rounded-lg border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              No {getShortPlatformLabel(selectedPlatform)} categories added yet. Select <strong>All</strong> or import services in Admin Panel.
+            </div>
+          ) : (
+            <select
+              value={selectedCategoryId}
+              onChange={(e) => {
+                const nextCatId = Number(e.target.value);
+                setSelectedCategoryId(nextCatId);
+                const firstSvc = services.find((s) => s.categoryId === nextCatId);
+                if (firstSvc) {
+                  setSelectedServiceId(firstSvc.id);
+                  setQuantity(String(firstSvc.minQty));
+                } else {
+                  setSelectedServiceId(0);
+                  setQuantity('');
+                }
+              }}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              {filteredCategories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div>
@@ -324,14 +454,19 @@ export function NewOrderView({
           </h3>
           {activeService ? (
             <div className="mt-4 space-y-4">
+              <div className="flex items-start gap-3">
+                <SocialPlatformIcon platform={activeService.platform} size="lg" />
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    #{activeService.id} · {activeService.platform}
+                  </p>
+                  <p className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
+                    {activeService.name}
+                  </p>
+                </div>
+              </div>
               <div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  #{activeService.id} · {activeService.platform}
-                </p>
-                <p className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                  {activeService.name}
-                </p>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   {activeService.description}
                 </p>
               </div>

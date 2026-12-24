@@ -29,7 +29,7 @@ interface LandingPageProps {
 const PLATFORMS = ['All', 'Instagram', 'TikTok', 'YouTube', 'Facebook', 'Twitter/X', 'Telegram', 'Shopee'];
 
 export function LandingPage({
-  siteName = 'PROBOOSTPH',
+  siteName = 'CHOCOPH',
   siteTagline = 'Social Media Marketing Panel',
   androidApkUrl = '',
   androidApkVersion = '1.0.0',
@@ -64,9 +64,14 @@ export function LandingPage({
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
           <a
             href="#top"
-            className="font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            {siteName}
+            <img
+              src="/chocoph-icon.jpg"
+              alt={`${siteName} app icon`}
+              className="h-8 w-8 rounded-xl object-cover shadow-sm ring-1 ring-black/10 dark:ring-white/15 shrink-0"
+            />
+            <span>{siteName}</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">

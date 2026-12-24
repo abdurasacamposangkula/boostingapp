@@ -32,6 +32,7 @@ import {
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import { hasAdminPermission } from './src/lib/admin-permissions.ts';
+import { requestRefillFromProvider } from './src/lib/provider-api.ts';
 import {
   generateApiKey,
   generatePasswordResetToken,
@@ -540,16 +541,34 @@ const newOrderSchema = z.object({
 app.get('/api/orders', requireAuth, async (req: AuthRequest, res) => {
   try {
     const statusFilter = typeof req.query['status'] === 'string' ? req.query['status'] : '';
+    const memberOrderCols = {
+      id: orders.id,
+      userId: orders.userId,
+      serviceId: orders.serviceId,
+      serviceName: orders.serviceName,
+      platform: orders.platform,
+      link: orders.link,
+      quantity: orders.quantity,
+      charge: orders.charge,
+      startCount: orders.startCount,
+      remains: orders.remains,
+      status: orders.status,
+      comments: orders.comments,
+      isMassOrder: orders.isMassOrder,
+      refillRequested: orders.refillRequested,
+      createdAt: orders.createdAt,
+      updatedAt: orders.updatedAt,
+    };
     const rows =
       statusFilter && statusFilter !== 'All'
         ? await db
-            .select()
+            .select(memberOrderCols)
             .from(orders)
             .where(and(eq(orders.userId, req.authUser!.id), eq(orders.status, statusFilter)))
             .orderBy(desc(orders.createdAt))
             .limit(250)
         : await db
-            .select()
+            .select(memberOrderCols)
             .from(orders)
             .where(eq(orders.userId, req.authUser!.id))
             .orderBy(desc(orders.createdAt))
@@ -588,8 +607,9 @@ app.post('/api/orders', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    const { providerError: _err, providerName: _pname, providerOrderId: _poid, ...publicOrder } = result.order;
     res.status(201).json({
-      order: result.order,
+      order: publicOrder,
       balance: result.balance,
       totalSpent: result.totalSpent,
     });
@@ -690,7 +710,12 @@ app.post('/api/orders/:id/refill', requireAuth, async (req: AuthRequest, res) =>
       return;
     }
 
-    res.json({ order: updated });
+    if (updated.providerOrderId) {
+      await requestRefillFromProvider(updated.providerName, updated.providerOrderId).catch(() => {});
+    }
+
+    const { providerError: _err, providerName: _pname, providerOrderId: _poid, ...publicOrder } = updated;
+    res.json({ order: publicOrder });
   } catch (error) {
     console.error('POST /api/orders/:id/refill failed:', error);
     res.status(500).json({ error: 'Unable to submit refill request.' });
@@ -1007,6 +1032,9 @@ app.post('/api/v2', async (req, res) => {
       if (!updated) {
         res.status(404).json({ error: 'Order not found' });
         return;
+      }
+      if (updated.providerOrderId) {
+        await requestRefillFromProvider(updated.providerName, updated.providerOrderId).catch(() => {});
       }
       res.json({ refill: updated.id });
       return;

@@ -65,6 +65,9 @@ export interface OrderItem {
   comments: string | null;
   isMassOrder: boolean;
   refillRequested: boolean;
+  providerName?: string | null;
+  providerOrderId?: string | null;
+  providerError?: string | null;
   createdAt: string;
   updatedAt: string;
   userEmail?: string;

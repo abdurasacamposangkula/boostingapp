@@ -97,6 +97,9 @@ export const orders = pgTable('orders', {
   comments: text('comments'),
   isMassOrder: boolean('is_mass_order').notNull().default(false),
   refillRequested: boolean('refill_requested').notNull().default(false),
+  providerName: text('provider_name'),
+  providerOrderId: text('provider_order_id'),
+  providerError: text('provider_error'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

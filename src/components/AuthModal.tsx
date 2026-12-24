@@ -17,7 +17,7 @@ interface AuthModalProps {
 
 export function AuthModal({
   isOpen,
-  siteName = 'PROBOOSTPH',
+  siteName = 'CHOCOPH',
   initialMode = 'login',
   initialResetToken = '',
   onClose,
@@ -172,16 +172,23 @@ export function AuthModal({
     >
       <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2
-              id="auth-modal-title"
-              className="text-xl font-bold tracking-tight text-slate-900 dark:text-white"
-            >
-              {titleByMode[mode]}
-            </h2>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              {subtitleByMode[mode]}
-            </p>
+          <div className="flex items-start gap-3">
+            <img
+              src="/chocoph-icon.jpg"
+              alt={`${siteName} app icon`}
+              className="h-10 w-10 rounded-xl object-cover shadow-sm ring-1 ring-black/10 dark:ring-white/15 shrink-0"
+            />
+            <div>
+              <h2
+                id="auth-modal-title"
+                className="text-xl font-bold tracking-tight text-slate-900 dark:text-white"
+              >
+                {titleByMode[mode]}
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                {subtitleByMode[mode]}
+              </p>
+            </div>
           </div>
           <button
             type="button"

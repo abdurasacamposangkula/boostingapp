@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Pencil, Trash2, Plus, Send, Loader2, Save } from 'lucide-react';
+import { Pencil, Trash2, Plus, Send, Loader2, Save, Lock } from 'lucide-react';
 import { apiRequest, formatPHP } from '../../lib/api-client.ts';
 import { StatusText } from '../StatusText.tsx';
 import type {
@@ -13,6 +13,7 @@ import type {
 interface AdminPaymentsTabProps {
   transactions: TransactionItem[];
   paymentMethods: PaymentMethodItem[];
+  isSuperAdmin: boolean;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -20,6 +21,7 @@ interface AdminPaymentsTabProps {
 export function AdminPaymentsTab({
   transactions,
   paymentMethods,
+  isSuperAdmin,
   onRefresh,
   onNotify,
 }: AdminPaymentsTabProps) {
@@ -29,7 +31,7 @@ export function AdminPaymentsTab({
   // Payment method editor
   const [editingMethod, setEditingMethod] = useState<PaymentMethodItem | null>(null);
   const [pmName, setPmName] = useState('');
-  const [pmAcctName, setPmAcctName] = useState('PROBOOSTPH Billing');
+  const [pmAcctName, setPmAcctName] = useState('CHOCOPH Billing');
   const [pmDetails, setPmDetails] = useState('');
   const [pmInstructions, setPmInstructions] = useState('');
   const [pmMin, setPmMin] = useState('20');
@@ -69,7 +71,7 @@ export function AdminPaymentsTab({
   function clearMethodForm() {
     setEditingMethod(null);
     setPmName('');
-    setPmAcctName('PROBOOSTPH Billing');
+    setPmAcctName('CHOCOPH Billing');
     setPmDetails('');
     setPmInstructions('');
     setPmMin('20');
@@ -216,76 +218,92 @@ export function AdminPaymentsTab({
         </div>
       </div>
 
-      {/* Payment Methods Configuration */}
-      <form
-        onSubmit={saveMethod}
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-            {editingMethod ? `Edit Payment Account: ${editingMethod.name}` : 'Configure Payment Accounts (Shown on Add Funds)'}
-          </h3>
-          {editingMethod && (
+      {/* Payment Methods Configuration (Super Admin Only) */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              {isSuperAdmin && editingMethod
+                ? `Edit Payment Account: ${editingMethod.name}`
+                : 'Configure Payment Accounts (Shown on Add Funds)'}
+            </h3>
+            {!isSuperAdmin && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-950/50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                <Lock className="h-3 w-3" />
+                <span>Super Admin Only</span>
+              </span>
+            )}
+          </div>
+          {isSuperAdmin && editingMethod && (
             <button type="button" onClick={clearMethodForm} className="text-xs text-slate-500 hover:underline">
               Cancel edit
             </button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <input
-            required
-            value={pmName}
-            onChange={(e) => setPmName(e.target.value)}
-            placeholder="Method (e.g. GCash, Maya, GoTyme)"
-            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
-          />
-          <input
-            required
-            value={pmAcctName}
-            onChange={(e) => setPmAcctName(e.target.value)}
-            placeholder="Account Name"
-            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
-          />
-          <input
-            required
-            value={pmDetails}
-            onChange={(e) => setPmDetails(e.target.value)}
-            placeholder="Mobile / Bank Account No."
-            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
-          />
-          <div className="grid grid-cols-2 gap-2">
+        {isSuperAdmin ? (
+          <form onSubmit={saveMethod} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <input
-              type="number"
               required
-              value={pmMin}
-              onChange={(e) => setPmMin(e.target.value)}
-              placeholder="Min ₱"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+              value={pmName}
+              onChange={(e) => setPmName(e.target.value)}
+              placeholder="Method (e.g. GCash, Maya, GoTyme)"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
             />
             <input
-              type="number"
               required
-              value={pmMax}
-              onChange={(e) => setPmMax(e.target.value)}
-              placeholder="Max ₱"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+              value={pmAcctName}
+              onChange={(e) => setPmAcctName(e.target.value)}
+              placeholder="Account Name"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
             />
+            <input
+              required
+              value={pmDetails}
+              onChange={(e) => setPmDetails(e.target.value)}
+              placeholder="Mobile / Bank Account No."
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                required
+                value={pmMin}
+                onChange={(e) => setPmMin(e.target.value)}
+                placeholder="Min ₱"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+              />
+              <input
+                type="number"
+                required
+                value={pmMax}
+                onChange={(e) => setPmMax(e.target.value)}
+                placeholder="Max ₱"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 font-mono"
+              />
+            </div>
+            <input
+              required
+              value={pmInstructions}
+              onChange={(e) => setPmInstructions(e.target.value)}
+              placeholder="Instructions shown to users when funding wallet"
+              className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            >
+              {editingMethod ? 'Update Method' : 'Add Method'}
+            </button>
+          </form>
+        ) : (
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              Only the <strong>Super Admin</strong> can add, edit, disable, or delete payment accounts. Sub-admins can view accounts below and verify deposits above.
+            </span>
           </div>
-          <input
-            required
-            value={pmInstructions}
-            onChange={(e) => setPmInstructions(e.target.value)}
-            placeholder="Instructions shown to users when funding wallet"
-            className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-          >
-            {editingMethod ? 'Update Method' : 'Add Method'}
-          </button>
-        </div>
+        )}
 
         <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800 pt-3">
           <table className="w-full text-left border-collapse text-xs">
@@ -295,7 +313,7 @@ export function AdminPaymentsTab({
                 <th className="py-2 pr-3">Account</th>
                 <th className="py-2 pr-3 text-right">Limits</th>
                 <th className="py-2 pr-3">Status</th>
-                <th className="py-2 text-right">Actions</th>
+                {isSuperAdmin && <th className="py-2 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -309,32 +327,38 @@ export function AdminPaymentsTab({
                     ₱{Number(pm.minAmount).toLocaleString()}–₱{Number(pm.maxAmount).toLocaleString()}
                   </td>
                   <td className="py-2.5 pr-3">
-                    <button type="button" onClick={() => void toggleMethod(pm)}>
+                    {isSuperAdmin ? (
+                      <button type="button" onClick={() => void toggleMethod(pm)}>
+                        <StatusText status={pm.isActive ? 'Active' : 'Suspended'} />
+                      </button>
+                    ) : (
                       <StatusText status={pm.isActive ? 'Active' : 'Suspended'} />
-                    </button>
+                    )}
                   </td>
-                  <td className="py-2.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => startEditMethod(pm)}
-                      className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteMethod(pm.id)}
-                      className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </td>
+                  {isSuperAdmin && (
+                    <td className="py-2.5 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => startEditMethod(pm)}
+                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteMethod(pm.id)}
+                        className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

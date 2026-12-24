@@ -14,10 +14,11 @@ import {
   users,
 } from './schema.ts';
 import { parseAdminPermissions } from '../lib/admin-permissions.ts';
+import { submitOrderToProvider } from '../lib/provider-api.ts';
 
 export const DEFAULT_SITE_SETTINGS = {
   id: 1,
-  siteName: 'PROBOOSTPH',
+  siteName: 'CHOCOPH',
   siteTagline: 'Social Media Marketing Panel',
   supportEmail: 'support@proboostph.shop',
   allowRegistration: true,
@@ -72,7 +73,7 @@ export async function placeSingleOrder(input: {
   isMassOrder?: boolean;
 }) {
   try {
-    return await db.transaction(async (tx) => {
+    const localResult = await db.transaction(async (tx) => {
       const [service] = await tx
         .select()
         .from(services)
@@ -134,6 +135,7 @@ export async function placeSingleOrder(input: {
           comments: input.comments?.trim() || null,
           isMassOrder: Boolean(input.isMassOrder),
           refillRequested: false,
+          providerName: service.providerName || null,
         })
         .returning();
 
@@ -151,10 +153,117 @@ export async function placeSingleOrder(input: {
       return {
         ok: true as const,
         order,
+        service,
         balance: debitedUser.balance,
         totalSpent: debitedUser.totalSpent,
       };
     });
+
+    if (!localResult.ok) return localResult;
+
+    // Forward order to upstream SMM API v2 provider OUTSIDE the DB transaction
+    const forward = await submitOrderToProvider({
+      providerName: localResult.service.providerName,
+      providerServiceId: localResult.service.providerServiceId,
+      serviceType: localResult.service.serviceType,
+      link: input.link,
+      quantity: input.quantity,
+      comments: input.comments,
+    });
+
+    if (forward.mode === 'forwarded') {
+      const [updatedOrder] = await db
+        .update(orders)
+        .set({
+          providerName: forward.providerName,
+          providerOrderId: forward.providerOrderId,
+          providerError: null,
+          status: 'Processing',
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, localResult.order.id))
+        .returning();
+      return {
+        ok: true as const,
+        order: updatedOrder ?? localResult.order,
+        balance: localResult.balance,
+        totalSpent: localResult.totalSpent,
+      };
+    }
+
+    if (forward.mode === 'timeout') {
+      // Do NOT auto-refund on timeout — upstream might have accepted the order
+      const [updatedOrder] = await db
+        .update(orders)
+        .set({
+          providerName: forward.providerName,
+          providerError: forward.error,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, localResult.order.id))
+        .returning();
+      return {
+        ok: true as const,
+        order: updatedOrder ?? localResult.order,
+        balance: localResult.balance,
+        totalSpent: localResult.totalSpent,
+      };
+    }
+
+    if (forward.mode === 'rejected') {
+      // Explicitly rejected before fulfillment — atomically refund customer wallet
+      await db.transaction(async (tx) => {
+        const [canceled] = await tx
+          .update(orders)
+          .set({
+            status: 'Canceled',
+            providerName: forward.providerName,
+            providerError: forward.error,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(orders.id, localResult.order.id), eq(orders.status, 'Pending')))
+          .returning();
+
+        if (!canceled) return;
+
+        const refundAmount = Number(localResult.order.charge).toFixed(4);
+        const [refundedUser] = await tx
+          .update(users)
+          .set({
+            balance: sql`${users.balance} + ${refundAmount}::numeric`,
+            totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundAmount}::numeric)`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, input.userId))
+          .returning();
+
+        if (refundedUser) {
+          await tx.insert(transactions).values({
+            userId: input.userId,
+            type: 'refund',
+            paymentMethod: 'Wallet',
+            referenceNo: `REF-ORD-${localResult.order.id}`,
+            amount: refundAmount,
+            balanceAfter: refundedUser.balance,
+            status: 'Completed',
+            notes: `Auto-refund: provider rejected order #${localResult.order.id}`,
+          });
+        }
+      });
+
+      return {
+        ok: false as const,
+        status: 400,
+        error: `Order could not be sent to provider and your wallet was refunded: ${forward.error}`,
+      };
+    }
+
+    return {
+      ok: true as const,
+      order: localResult.order,
+      balance: localResult.balance,
+      totalSpent: localResult.totalSpent,
+    };
   } catch (error) {
     console.error('Database order creation failed:', error);
     throw new Error('Unable to place order. Please try again.', { cause: error });
@@ -352,6 +461,9 @@ export async function getAdminOverview() {
         comments: orders.comments,
         isMassOrder: orders.isMassOrder,
         refillRequested: orders.refillRequested,
+        providerName: orders.providerName,
+        providerOrderId: orders.providerOrderId,
+        providerError: orders.providerError,
         createdAt: orders.createdAt,
         updatedAt: orders.updatedAt,
       })

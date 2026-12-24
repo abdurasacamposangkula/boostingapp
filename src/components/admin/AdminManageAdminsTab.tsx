@@ -270,13 +270,18 @@ export function AdminManageAdminsTab({
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 >
-                  <option value="">Choose a member...</option>
-                  {memberUsers.map((m) => (
+                  <option value="">Choose a member ({memberUsers.length.toLocaleString()} total)...</option>
+                  {memberUsers.slice(0, 100).map((m) => (
                     <option key={m.id} value={m.email}>
                       {m.name} ({m.email})
                     </option>
                   ))}
                 </select>
+                {memberUsers.length > 100 && (
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Showing newest 100 members. Type any Gmail address on the right to promote a specific user.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-slate-500 mb-1">Or Enter Email Directly</label>
