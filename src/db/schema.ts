@@ -189,6 +189,9 @@ export const siteSettings = pgTable('site_settings', {
   androidApkUrl: text('android_apk_url').notNull().default(''),
   androidApkVersion: text('android_apk_version').notNull().default('1.0.0'),
   androidApkNotes: text('android_apk_notes').notNull().default(''),
+  pcAppUrl: text('pc_app_url').notNull().default(''),
+  pcAppVersion: text('pc_app_version').notNull().default('1.0.0'),
+  pcAppNotes: text('pc_app_notes').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

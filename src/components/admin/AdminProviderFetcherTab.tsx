@@ -90,7 +90,9 @@ export function AdminProviderFetcherTab({
 
   async function saveProvider(e: FormEvent) {
     e.preventDefault();
-    const cleanedUrl = apiUrl.trim();
+    const rawUrl = apiUrl.trim();
+    const cleanedUrl =
+      rawUrl && !/^[a-z][a-z0-9+.-]*:/i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
     const cleanedKey = apiKey.trim();
 
     if (!cleanedUrl) {
@@ -324,7 +326,8 @@ export function AdminProviderFetcherTab({
           <div>
             <label className="block text-slate-500 mb-1">Provider URL</label>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               required
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}

@@ -8,6 +8,7 @@ import {
   Code2,
   HeadphonesIcon,
   Download,
+  Monitor,
 } from 'lucide-react';
 import { formatRate } from '../lib/api-client.ts';
 import type { AnnouncementItem, ServiceCategory, ServiceItem } from '../types.ts';
@@ -17,6 +18,8 @@ interface LandingPageProps {
   siteTagline?: string;
   androidApkUrl?: string;
   androidApkVersion?: string;
+  pcAppUrl?: string;
+  pcAppVersion?: string;
   categories: ServiceCategory[];
   services: ServiceItem[];
   announcements: AnnouncementItem[];
@@ -30,6 +33,8 @@ export function LandingPage({
   siteTagline = 'Social Media Marketing Panel',
   androidApkUrl = '',
   androidApkVersion = '1.0.0',
+  pcAppUrl = '',
+  pcAppVersion = '1.0.0',
   categories,
   services,
   announcements,
@@ -362,6 +367,17 @@ export function LandingPage({
                     >
                       <Download className="h-4 w-4" />
                       <span>Download APK (v{androidApkVersion || '1.0.0'})</span>
+                    </a>
+                  )}
+                  {pcAppUrl && /^https?:\/\//i.test(pcAppUrl.trim()) && (
+                    <a
+                      href={pcAppUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 transition-colors"
+                    >
+                      <Monitor className="h-4 w-4" />
+                      <span>Download for PC (v{pcAppVersion || '1.0.0'})</span>
                     </a>
                   )}
                   <button

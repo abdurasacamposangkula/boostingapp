@@ -139,6 +139,9 @@ export interface SiteSettings {
   androidApkUrl?: string;
   androidApkVersion?: string;
   androidApkNotes?: string;
+  pcAppUrl?: string;
+  pcAppVersion?: string;
+  pcAppNotes?: string;
   updatedAt?: string;
 }
 

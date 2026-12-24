@@ -24,6 +24,9 @@ export const DEFAULT_SITE_SETTINGS = {
   androidApkUrl: '',
   androidApkVersion: '1.0.0',
   androidApkNotes: '',
+  pcAppUrl: '',
+  pcAppVersion: '1.0.0',
+  pcAppNotes: '',
 };
 
 export async function getSiteSettings() {

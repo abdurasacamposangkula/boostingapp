@@ -665,6 +665,9 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
   const [androidApkUrl, setAndroidApkUrl] = useState(settings.androidApkUrl ?? '');
   const [androidApkVersion, setAndroidApkVersion] = useState(settings.androidApkVersion ?? '1.0.0');
   const [androidApkNotes, setAndroidApkNotes] = useState(settings.androidApkNotes ?? '');
+  const [pcAppUrl, setPcAppUrl] = useState(settings.pcAppUrl ?? '');
+  const [pcAppVersion, setPcAppVersion] = useState(settings.pcAppVersion ?? '1.0.0');
+  const [pcAppNotes, setPcAppNotes] = useState(settings.pcAppNotes ?? '');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -675,6 +678,9 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     setAndroidApkUrl(settings.androidApkUrl ?? '');
     setAndroidApkVersion(settings.androidApkVersion ?? '1.0.0');
     setAndroidApkNotes(settings.androidApkNotes ?? '');
+    setPcAppUrl(settings.pcAppUrl ?? '');
+    setPcAppVersion(settings.pcAppVersion ?? '1.0.0');
+    setPcAppNotes(settings.pcAppNotes ?? '');
   }, [
     settings.siteName,
     settings.siteTagline,
@@ -683,6 +689,9 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     settings.androidApkUrl,
     settings.androidApkVersion,
     settings.androidApkNotes,
+    settings.pcAppUrl,
+    settings.pcAppVersion,
+    settings.pcAppNotes,
   ]);
 
   async function handleSave(e: FormEvent) {
@@ -699,10 +708,13 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           androidApkUrl: androidApkUrl.trim(),
           androidApkVersion: androidApkVersion.trim() || '1.0.0',
           androidApkNotes: androidApkNotes.trim(),
+          pcAppUrl: pcAppUrl.trim(),
+          pcAppVersion: pcAppVersion.trim() || '1.0.0',
+          pcAppNotes: pcAppNotes.trim(),
         }),
       });
       onUpdated(res.settings);
-      onNotify(`Saved branding & Android APK settings for "${res.settings.siteName}".`);
+      onNotify(`Saved branding & app download settings for "${res.settings.siteName}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save site settings.', true);
     } finally {
@@ -714,10 +726,10 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     <div className="max-w-2xl space-y-5">
       <div>
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-          Website, App Branding & Android APK Download
+          Website, App Branding & Android / PC Downloads
         </h3>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Changes apply immediately across the landing page, sign-in dialog, sidebar, Android APK download page, and browser tab title.
+          Changes apply immediately across the landing page, sign-in dialog, sidebar, App Downloads page, and browser tab title.
         </p>
       </div>
 
@@ -840,6 +852,60 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           </div>
         </div>
 
+        {/* PC / Computer App Download Section */}
+        <div className="pt-3 border-t border-slate-200/70 dark:border-white/10 space-y-3">
+          <div>
+            <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+              PC / Computer App for Download (Windows / Desktop)
+            </h4>
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Paste a direct HTTPS link for your PC installer (.exe, .msi, .zip, GitHub Releases, Google Drive, or MediaFire). Computers cannot natively open .apk files without an Android emulator.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                PC Installer Link (HTTPS)
+              </label>
+              <input
+                type="url"
+                maxLength={500}
+                value={pcAppUrl}
+                onChange={(e) => setPcAppUrl(e.target.value)}
+                placeholder="https://github.com/you/repo/releases/latest/download/setup.exe"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                PC Version
+              </label>
+              <input
+                maxLength={40}
+                value={pcAppVersion}
+                onChange={(e) => setPcAppVersion(e.target.value)}
+                placeholder="1.0.0"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              PC Release Note (optional)
+            </label>
+            <input
+              maxLength={500}
+              value={pcAppNotes}
+              onChange={(e) => setPcAppNotes(e.target.value)}
+              placeholder="e.g. Windows 10/11 64-bit installer. Fast dashboard & full admin/order access."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+        </div>
+
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-4">
           <span className="text-slate-500 dark:text-slate-400">Live Header Preview</span>
           <span className="font-display text-sm font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
@@ -854,7 +920,7 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
             className="ios-press inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-            <span>Save Branding & APK Settings</span>
+            <span>Save Branding & App Settings</span>
           </button>
         </div>
       </form>

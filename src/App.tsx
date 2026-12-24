@@ -77,7 +77,7 @@ const NAV_ITEMS: NavEntry[] = [
   { id: 'wallet', label: 'Add Funds', icon: Wallet },
   { id: 'tickets', label: 'Support', icon: MessageSquare },
   { id: 'api', label: 'API v2', icon: Code2 },
-  { id: 'android', label: 'Android APK', icon: Smartphone },
+  { id: 'android', label: 'App Downloads', icon: Smartphone },
   { id: 'admin', label: 'Admin Panel', icon: ShieldCheck, adminOnly: true },
 ];
 
@@ -90,7 +90,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   wallet: 'Add Funds & Wallet',
   tickets: 'Support Tickets',
   api: 'Reseller API v2',
-  android: 'Android APK for Download',
+  android: 'Android & PC App Downloads',
   admin: 'Admin Console',
 };
 
@@ -361,6 +361,8 @@ export default function App() {
           siteTagline={siteSettings.siteTagline}
           androidApkUrl={siteSettings.androidApkUrl}
           androidApkVersion={siteSettings.androidApkVersion}
+          pcAppUrl={siteSettings.pcAppUrl}
+          pcAppVersion={siteSettings.pcAppVersion}
           categories={categories}
           services={services}
           announcements={announcements}

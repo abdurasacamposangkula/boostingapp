@@ -220,6 +220,15 @@ const siteSettingsSchema = z.object({
     .refine((v) => v === '' || isSafeHttpUrl(v), 'Android APK link must start with https:// or http://'),
   androidApkVersion: z.string().trim().max(40).optional().default('1.0.0'),
   androidApkNotes: z.string().trim().max(500).optional().default(''),
+  pcAppUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .default('')
+    .refine((v) => v === '' || isSafeHttpUrl(v), 'PC app link must start with https:// or http://'),
+  pcAppVersion: z.string().trim().max(40).optional().default('1.0.0'),
+  pcAppNotes: z.string().trim().max(500).optional().default(''),
 });
 
 adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, res) => {
@@ -242,6 +251,9 @@ adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, r
         androidApkUrl: parsed.data.androidApkUrl,
         androidApkVersion: parsed.data.androidApkVersion || '1.0.0',
         androidApkNotes: parsed.data.androidApkNotes,
+        pcAppUrl: parsed.data.pcAppUrl,
+        pcAppVersion: parsed.data.pcAppVersion || '1.0.0',
+        pcAppNotes: parsed.data.pcAppNotes,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -254,6 +266,9 @@ adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, r
           androidApkUrl: parsed.data.androidApkUrl,
           androidApkVersion: parsed.data.androidApkVersion || '1.0.0',
           androidApkNotes: parsed.data.androidApkNotes,
+          pcAppUrl: parsed.data.pcAppUrl,
+          pcAppVersion: parsed.data.pcAppVersion || '1.0.0',
+          pcAppNotes: parsed.data.pcAppNotes,
           updatedAt: now,
         },
       })
@@ -1200,9 +1215,20 @@ const defaultFxRate = (currency: 'PHP' | 'USD' | 'EUR'): number => {
   return 58;
 };
 
+const normalizeProviderUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+};
+
 const providerSchema = z.object({
   name: z.string().trim().max(100).optional(),
-  apiUrl: z.string().trim().url('Enter a valid provider HTTPS URL.'),
+  apiUrl: z.preprocess(
+    (val) => (typeof val === 'string' ? normalizeProviderUrl(val) : val),
+    z.string().trim().url('Enter a valid provider HTTPS URL.'),
+  ),
   apiKey: z.string().trim().max(500).optional(),
   apiKeyEnvVar: z.string().trim().max(80).optional(),
   currency: z.enum(['USD', 'PHP', 'EUR']).default('USD'),
