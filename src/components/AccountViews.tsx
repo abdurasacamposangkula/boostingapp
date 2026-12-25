@@ -12,9 +12,11 @@ import {
   ExternalLink,
   ShieldCheck,
   Monitor,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest, formatPHP } from '../lib/api-client.ts';
 import { StatusText } from './StatusText.tsx';
+import { triggerManualUpdateCheck } from './AppUpdateOverlay.tsx';
 import type { SiteSettings, TicketItem, TransactionItem, UserProfile } from '../types.ts';
 
 const PAYMENT_METHODS = [
@@ -746,12 +748,22 @@ export function AndroidAppView({
           />
         </div>
         <div className="md:col-span-7 p-6 sm:p-7 flex flex-col justify-center space-y-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-400">
-            <Smartphone className="h-4 w-4" />
-            <span>Android APK for Download</span>
-            <span className="rounded-full bg-blue-600/10 dark:bg-blue-400/15 px-2.5 py-0.5 font-mono text-[11px] tabular-nums">
-              v{apkVersion}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-400">
+              <Smartphone className="h-4 w-4" />
+              <span>Android APK for Download</span>
+              <span className="rounded-full bg-blue-600/10 dark:bg-blue-400/15 px-2.5 py-0.5 font-mono text-[11px] tabular-nums">
+                v{apkVersion}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => triggerManualUpdateCheck()}
+              className="ios-press inline-flex items-center gap-1.5 rounded-full border border-blue-200 dark:border-blue-500/30 bg-blue-50/80 dark:bg-blue-500/10 px-3 py-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Check for Updates</span>
+            </button>
           </div>
 
           <div>

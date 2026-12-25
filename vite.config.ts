@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
@@ -24,6 +25,58 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+
+          // Generate dist/version.json + inject app-build-id meta tag for zero-uninstall in-app updates
+          const indexPath = path.join(distDir, 'index.html');
+          if (fs.existsSync(indexPath)) {
+            const indexHtml = fs.readFileSync(indexPath, 'utf8');
+            const assetsDir = path.join(distDir, 'assets');
+            const assetFiles: string[] = [];
+            if (fs.existsSync(assetsDir)) {
+              for (const entry of fs.readdirSync(assetsDir).sort()) {
+                const full = path.join(assetsDir, entry);
+                if (fs.statSync(full).isFile()) {
+                  assetFiles.push(`/assets/${entry}`);
+                }
+              }
+            }
+            const hash = crypto.createHash('sha256');
+            hash.update(indexHtml);
+            for (const f of assetFiles) {
+              hash.update(f);
+            }
+            const buildId = hash.digest('hex').slice(0, 12);
+            const updatedHtml = indexHtml.includes('name="app-build-id"')
+              ? indexHtml.replace(
+                  /<meta\s+name="app-build-id"\s+content="[^"]*"\s*\/?>/i,
+                  `<meta name="app-build-id" content="${buildId}" />`,
+                )
+              : indexHtml.replace(
+                  '</head>',
+                  `    <meta name="app-build-id" content="${buildId}" />\n  </head>`,
+                );
+            fs.writeFileSync(indexPath, updatedHtml, 'utf8');
+
+            const versionAssets = [
+              '/',
+              '/manifest.json',
+              '/chocoph-icon.jpg',
+              ...assetFiles,
+            ];
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify(
+                {
+                  buildId,
+                  builtAt: new Date().toISOString(),
+                  assets: versionAssets,
+                },
+                null,
+                2,
+              ),
+              'utf8',
+            );
           }
         },
       },

@@ -38,6 +38,7 @@ import {
   TicketsView,
 } from './components/AccountViews.tsx';
 import { AdminPanelView } from './components/AdminPanelView.tsx';
+import { AppUpdateOverlay } from './components/AppUpdateOverlay.tsx';
 import type {
   AdminOverviewResponse,
   AnnouncementItem,
@@ -383,6 +384,7 @@ export default function App() {
             setActiveTab('overview');
           }}
         />
+        <AppUpdateOverlay siteName={siteSettings.siteName} />
       </>
     );
   }
@@ -732,6 +734,7 @@ export default function App() {
             navigate('new-order');
           }}
         />
+        <AppUpdateOverlay siteName={siteSettings.siteName} />
       </div>
     </div>
   );

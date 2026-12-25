@@ -57,6 +57,8 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor Android platform
+        env:
+          CAPACITOR_SERVER_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: |
           npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           if [ ! -d "android" ]; then

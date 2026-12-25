@@ -1,3 +1,6 @@
+const liveServerUrl = process.env['CAPACITOR_SERVER_URL']?.trim() ?? '';
+const useLiveServer = /^https:\/\//i.test(liveServerUrl);
+
 const config = {
   appId: 'shop.proboostph.app',
   appName: 'CHOCOPH',
@@ -5,6 +8,7 @@ const config = {
   server: {
     androidScheme: 'https',
     cleartext: false,
+    ...(useLiveServer ? { url: liveServerUrl.replace(/\/+$/, '') } : {}),
   },
   plugins: {
     SplashScreen: {

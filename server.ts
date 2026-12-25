@@ -102,7 +102,67 @@ function clearSessionCookie(res: express.Response) {
 
 // ---------- Health ----------
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'proboostph-api' });
+  res.json({ status: 'ok', service: 'chocoph-api' });
+});
+
+// ---------- Live App Version & OTA Update Manifest ----------
+const DEV_BOOT_BUILD_ID = `dev-${Date.now().toString(36)}`;
+
+app.get('/api/app-version', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  let buildId = DEV_BOOT_BUILD_ID;
+  let builtAt = new Date().toISOString();
+  let assets: string[] = ['/', '/manifest.json', '/chocoph-icon.jpg'];
+
+  const versionFile = path.resolve(process.cwd(), 'dist', 'version.json');
+  if (fs.existsSync(versionFile)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as {
+        buildId?: string;
+        builtAt?: string;
+        assets?: string[];
+      };
+      if (raw.buildId) buildId = String(raw.buildId);
+      if (raw.builtAt) builtAt = String(raw.builtAt);
+      if (Array.isArray(raw.assets) && raw.assets.length > 0) {
+        assets = raw.assets.filter((a) => typeof a === 'string' && a.startsWith('/'));
+      }
+    } catch {
+      // Keep fallback metadata
+    }
+  }
+
+  try {
+    const settings = await getSiteSettings();
+    res.json({
+      siteName: settings.siteName,
+      buildId,
+      builtAt,
+      assets,
+      androidApkVersion: settings.androidApkVersion ?? '1.0.0',
+      androidApkUrl: settings.androidApkUrl ?? '',
+      androidApkNotes: settings.androidApkNotes ?? '',
+      pcAppVersion: settings.pcAppVersion ?? '1.0.0',
+      pcAppUrl: settings.pcAppUrl ?? '',
+      pcAppNotes: settings.pcAppNotes ?? '',
+    });
+  } catch {
+    res.json({
+      siteName: 'CHOCOPH',
+      buildId,
+      builtAt,
+      assets,
+      androidApkVersion: '1.0.0',
+      androidApkUrl: '',
+      androidApkNotes: '',
+      pcAppVersion: '1.0.0',
+      pcAppUrl: '',
+      pcAppNotes: '',
+    });
+  }
 });
 
 // ---------- Public Catalog & Announcements ----------
@@ -1069,15 +1129,24 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            }
+          },
+        }),
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PROBOOSTPH server listening on http://0.0.0.0:${PORT}`);
+    console.log(`CHOCOPH server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
