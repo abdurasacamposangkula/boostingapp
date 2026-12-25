@@ -47,6 +47,7 @@ import {
 } from './components/AccountViews.tsx';
 import { AdminPanelView } from './components/AdminPanelView.tsx';
 import { AppUpdateOverlay, triggerManualUpdateCheck } from './components/AppUpdateOverlay.tsx';
+import { ThemeAnimationOverlay } from './components/ThemeAnimationOverlay.tsx';
 import type {
   AdminOverviewResponse,
   AnnouncementItem,
@@ -420,6 +421,7 @@ export default function App() {
           }}
         />
         <AppUpdateOverlay siteName={siteSettings.siteName} />
+        <ThemeAnimationOverlay theme={siteSettings.themePreset} />
       </>
     );
   }
@@ -791,6 +793,7 @@ export default function App() {
           }}
         />
         <AppUpdateOverlay siteName={siteSettings.siteName} />
+        <ThemeAnimationOverlay theme={siteSettings.themePreset} />
       </div>
     </div>
   );

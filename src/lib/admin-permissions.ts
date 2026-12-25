@@ -8,7 +8,7 @@ export const ADMIN_PERMISSION_DEFS = [
   { key: 'transactions', label: 'Ledger', description: 'View full transaction history & CSV export' },
   { key: 'users', label: 'Users', description: 'View members, wallet credits & reset links' },
   { key: 'tickets', label: 'Tickets', description: 'Read and reply to support tickets' },
-  { key: 'announcements', label: 'Notices', description: 'Post & manage announcements' },
+  { key: 'announcements', label: 'Notices', description: 'Post, notices & AI caption chat' },
   { key: 'tools', label: 'Cleanup Tools', description: 'Run database cleanup actions' },
   { key: 'settings', label: 'Settings & APK', description: 'Branding, registration & Android APK link' },
 ] as const;

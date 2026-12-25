@@ -49,6 +49,7 @@ import {
   isSuperAdmin,
   type AdminPermission,
 } from '../lib/admin-permissions.ts';
+import { getGeminiClient } from '../lib/gemini.ts';
 
 export const adminRouter = Router();
 
@@ -238,7 +239,7 @@ const siteSettingsSchema = z.object({
   pcAppVersion: z.string().trim().max(40).optional().default('1.0.0'),
   pcAppNotes: z.string().trim().max(500).optional().default(''),
   themePreset: z
-    .enum(['ocean', 'chocoph', 'emerald', 'violet', 'rose', 'cyan'])
+    .enum(['ocean', 'chocoph', 'emerald', 'violet', 'rose', 'cyan', 'christmas', 'spiderman'])
     .optional()
     .default('ocean'),
   themeMode: z.enum(['user', 'light', 'dark']).optional().default('user'),
@@ -953,6 +954,92 @@ adminRouter.post('/services/bulk-price', requireAdminPermission('services'), asy
   } catch (error) {
     console.error('POST /api/admin/services/bulk-price failed:', error);
     res.status(500).json({ error: 'Unable to apply bulk price adjustment.' });
+  }
+});
+
+// ---------- Reversible All-Services Flash Sale (e.g. ₱1 for 100–100 qty) ----------
+const flashSaleSchema = z
+  .object({
+    pricePhp: z.coerce.number().finite().positive('Sale price must be greater than 0.').max(10000).default(1),
+    minQty: z.coerce.number().int().min(1, 'Minimum quantity must be at least 1.').max(1000000).default(100),
+    maxQty: z.coerce.number().int().min(1, 'Maximum quantity must be at least 1.').max(10000000).default(100),
+  })
+  .refine((v) => v.maxQty >= v.minQty, {
+    message: 'Maximum quantity must be greater than or equal to minimum quantity.',
+  });
+
+adminRouter.post('/services/flash-sale', requireAdminPermission('services'), async (req, res) => {
+  const parsed = flashSaleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid flash sale settings.' });
+    return;
+  }
+
+  const { pricePhp, minQty, maxQty } = parsed.data;
+  const computedRate = Math.max(0.01, Number(((pricePhp * 1000) / minQty).toFixed(4)));
+  const rateStr = computedRate.toFixed(4);
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      // Preserve real original values only on services not already backed up
+      const backedUp = await tx
+        .update(services)
+        .set({
+          saleOriginalRate: services.ratePer1000,
+          saleOriginalMinQty: services.minQty,
+          saleOriginalMaxQty: services.maxQty,
+        })
+        .where(isNull(services.saleOriginalRate))
+        .returning({ id: services.id });
+
+      const updated = await tx
+        .update(services)
+        .set({
+          ratePer1000: rateStr,
+          minQty,
+          maxQty,
+        })
+        .returning({ id: services.id });
+
+      return { backedUpCount: backedUp.length, updatedCount: updated.length };
+    });
+
+    res.json({
+      ...result,
+      pricePhp,
+      minQty,
+      maxQty,
+      ratePer1000: rateStr,
+    });
+  } catch (error) {
+    console.error('POST /api/admin/services/flash-sale failed:', error);
+    res.status(500).json({ error: 'Unable to activate flash sale.' });
+  }
+});
+
+adminRouter.post('/services/flash-sale/restore', requireAdminPermission('services'), async (_req, res) => {
+  try {
+    const restoredCount = await db.transaction(async (tx) => {
+      const restored = await tx
+        .update(services)
+        .set({
+          ratePer1000: sql`${services.saleOriginalRate}`,
+          minQty: sql`${services.saleOriginalMinQty}`,
+          maxQty: sql`${services.saleOriginalMaxQty}`,
+          saleOriginalRate: null,
+          saleOriginalMinQty: null,
+          saleOriginalMaxQty: null,
+        })
+        .where(sql`${services.saleOriginalRate} IS NOT NULL`)
+        .returning({ id: services.id });
+
+      return restored.length;
+    });
+
+    res.json({ restoredCount });
+  } catch (error) {
+    console.error('POST /api/admin/services/flash-sale/restore failed:', error);
+    res.status(500).json({ error: 'Unable to restore original service prices.' });
   }
 });
 
@@ -2487,4 +2574,124 @@ adminRouter.post('/admins/:id/transfer-owner', requireAdmin, async (req: AuthReq
     res.status(500).json({ error: 'Unable to transfer ownership right now.' });
   }
 });
+
+const aiCaptionMessageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string().trim().min(1).max(2000),
+});
+
+const aiCaptionRequestSchema = z.object({
+  messages: z.array(aiCaptionMessageSchema).min(1).max(20),
+  siteName: z.string().trim().min(1).max(60).optional(),
+  style: z.enum(['many', 'promo', 'feature', 'short', 'story']).optional().default('many'),
+  language: z.enum(['taglish', 'tagalog', 'english']).optional().default('taglish'),
+});
+
+const CAPTION_STYLE_INSTRUCTIONS: Record<z.infer<typeof aiCaptionRequestSchema>['style'], string> = {
+  many: 'Provide 6 to 10 varied, ready-to-post social media captions (mix of short punchy, hype promo, bullet-feature list, and soft-sell/urgent hooks). Separate each caption clearly with numbered headings like "Caption 1: ...".',
+  promo: 'Provide 5 to 6 high-converting promo and flash-sale captions with urgency hooks, clear calls to action (DM / Comment / Order now), emojis, and hashtags.',
+  feature: 'Provide 5 to 6 announcement captions highlighting new app features clearly using clean bullet points and customer benefits.',
+  short: 'Provide 8 to 10 short, punchy 1-to-3 line captions ideal for Reels, TikTok, Facebook Stories, and MyDay posts.',
+  story: 'Provide 2 to 3 clean, trustworthy notice/announcement posts suitable for pasting directly into an in-app Notice board or pinned Facebook post.',
+};
+
+const CAPTION_LANGUAGE_INSTRUCTIONS: Record<z.infer<typeof aiCaptionRequestSchema>['language'], string> = {
+  taglish: 'Write in natural, friendly Filipino Taglish (like how Philippine online sellers and SMM panel owners post on Facebook and TikTok).',
+  tagalog: 'Write primarily in clear, engaging Tagalog/Filipino with common social media terms only where natural.',
+  english: 'Write in clean, engaging English suitable for social media marketing posts.',
+};
+
+function isTransientGeminiError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /\b(429|500|502|503|504|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed|UNAVAILABLE)\b/i.test(message);
+}
+
+adminRouter.post(
+  '/ai-captions',
+  requireAdminPermission('announcements'),
+  async (req: AuthRequest, res) => {
+    const parsed = aiCaptionRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid caption chat request.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'AI Caption Assistant is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const brand = parsed.data.siteName?.trim() || 'CHOCOPH';
+    const systemInstruction = [
+      `You are the social media caption and announcement copywriter inside the Admin Panel of ${brand}, a Philippine social media marketing (SMM) boosting panel app.`,
+      `Only mention platform features when relevant to the admin's request. Known features of ${brand}: automated orders, wallet funding (GCash/Maya/bank manual verification), multi-platform services (Facebook, TikTok, Instagram, YouTube, Shopee, Telegram, etc.), reseller API v2, support tickets, Android APK with fast zero-uninstall in-app updates (1-100% progress bar), PC/Desktop download link, customizable global dashboard themes including animated Christmas and Spider-Man themes, and reversible all-services ₱1 flash sale mode.`,
+      CAPTION_LANGUAGE_INSTRUCTIONS[parsed.data.language],
+      CAPTION_STYLE_INSTRUCTIONS[parsed.data.style],
+      'Format using plain text with clean line breaks, emojis, and relevant hashtags (e.g. #BoostingPH #SMMPanel #OnlineNegosyo). Do NOT wrap the entire response in code blocks and do NOT use markdown bold asterisks (**). Keep every caption ready to copy and paste directly onto Facebook, TikTok, Instagram, or the app Notices board.',
+    ].join('\n\n');
+
+    const conversationPrompt = parsed.data.messages
+      .map((msg) => `${msg.role === 'user' ? 'Admin' : 'Assistant'}: ${msg.text}`)
+      .join('\n\n');
+
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: conversationPrompt,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: 'low',
+          },
+          store: false,
+        });
+
+        const reply = interaction.output_text?.trim();
+        if (!reply) {
+          res.status(502).json({
+            error: 'AI returned an empty response. Please try rephrasing your prompt.',
+          });
+          return;
+        }
+
+        res.json({ reply });
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0 && isTransientGeminiError(error)) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          continue;
+        }
+        break;
+      }
+    }
+
+    const errMsg = lastError instanceof Error ? lastError.message : String(lastError ?? '');
+    console.error('POST /api/admin/ai-captions failed:', lastError);
+
+    if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(errMsg)) {
+      res.status(502).json({
+        error: 'Gemini API key was rejected. Please check GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+    if (/RESOURCE_EXHAUSTED|quota|429/i.test(errMsg)) {
+      res.status(429).json({
+        error: 'AI caption quota reached for now. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    res.status(502).json({
+      error: 'Unable to reach the AI caption assistant right now. Please try again shortly.',
+    });
+  },
+);
+
 

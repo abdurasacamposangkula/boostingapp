@@ -47,6 +47,9 @@ export interface ServiceItem {
   cancelAvailable: boolean;
   serviceType: string;
   providerName: string;
+  saleOriginalRate?: string | null;
+  saleOriginalMinQty?: number | null;
+  saleOriginalMaxQty?: number | null;
   isActive: boolean;
 }
 

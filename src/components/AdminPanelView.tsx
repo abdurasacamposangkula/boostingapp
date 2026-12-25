@@ -1286,6 +1286,7 @@ export function AdminPanelView({
       {effectiveTab === 'announcements' && (
         <AdminAnnouncementsTab
           announcements={overview.announcements}
+          siteName={(overview.settings ?? siteSettings).siteName}
           onRefresh={onRefresh}
           onNotify={notify}
         />

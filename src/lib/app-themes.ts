@@ -4,7 +4,9 @@ export type ThemePresetId =
   | 'emerald'
   | 'violet'
   | 'rose'
-  | 'cyan';
+  | 'cyan'
+  | 'christmas'
+  | 'spiderman';
 
 export type ThemeModePolicy = 'user' | 'light' | 'dark';
 
@@ -16,6 +18,7 @@ export interface ThemePresetDefinition {
   secondaryHex: string;
   previewBg: string;
   swatches: [string, string, string];
+  animated?: boolean;
 }
 
 export const THEME_PRESETS: ThemePresetDefinition[] = [
@@ -73,6 +76,26 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
     previewBg: 'from-cyan-600 to-teal-500',
     swatches: ['#0e7490', '#0891b2', '#22d3ee'],
   },
+  {
+    id: 'christmas',
+    name: 'Christmas',
+    description: 'Animated falling snow & twinkling holiday lights',
+    primaryHex: '#dc2626',
+    secondaryHex: '#15803d',
+    previewBg: 'from-red-600 to-emerald-700',
+    swatches: ['#dc2626', '#16a34a', '#facc15'],
+    animated: true,
+  },
+  {
+    id: 'spiderman',
+    name: 'Spider-Man',
+    description: 'Animated corner webs & swinging hero vibe',
+    primaryHex: '#dc2626',
+    secondaryHex: '#1d4ed8',
+    previewBg: 'from-red-600 to-blue-700',
+    swatches: ['#dc2626', '#1d4ed8', '#0f172a'],
+    animated: true,
+  },
 ];
 
 export const THEME_PRESET_IDS: readonly ThemePresetId[] = THEME_PRESETS.map((t) => t.id);
@@ -124,6 +147,10 @@ export function applyThemePresetToDocument(preset?: string | null) {
     localStorage.setItem(THEME_STORAGE_KEY, normalized);
   } catch {
     // Ignore storage issues
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('chocoph:theme-preview', { detail: normalized }));
   }
 
   // Update mobile browser / PWA theme-color bar to match active theme

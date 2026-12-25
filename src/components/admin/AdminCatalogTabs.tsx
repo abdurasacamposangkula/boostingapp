@@ -16,6 +16,8 @@ import {
   CheckSquare,
   Square,
   Download,
+  Tag,
+  RotateCcw,
 } from 'lucide-react';
 import { apiRequest, formatRate } from '../../lib/api-client.ts';
 import { downloadCsv } from '../../lib/csv-export.ts';
@@ -79,6 +81,17 @@ export function AdminServicesTab({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [moveCategoryId, setMoveCategoryId] = useState<string>(String(categories[0]?.id ?? ''));
   const [runningBulkAction, setRunningBulkAction] = useState(false);
+
+  // Reversible All-Services Flash Sale (e.g. ₱1.00 for 100 min / 100 max)
+  const [salePricePhp, setSalePricePhp] = useState('1');
+  const [saleMinQty, setSaleMinQty] = useState('100');
+  const [saleMaxQty, setSaleMaxQty] = useState('100');
+  const [runningSale, setRunningSale] = useState(false);
+
+  const saleActiveCount = useMemo(
+    () => services.filter((s) => s.saleOriginalRate != null).length,
+    [services],
+  );
 
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
   const platforms = useMemo(
@@ -293,6 +306,62 @@ export function AdminServicesTab({
     }
   }
 
+  async function activateFlashSale(e: FormEvent) {
+    e.preventDefault();
+    const price = Number(salePricePhp);
+    const minQ = Number(saleMinQty);
+    const maxQ = Number(saleMaxQty);
+    if (!Number.isFinite(price) || price <= 0) {
+      onNotify('Enter a valid positive sale price (e.g. 1).', true);
+      return;
+    }
+    if (!Number.isInteger(minQ) || minQ < 1 || !Number.isInteger(maxQ) || maxQ < minQ) {
+      onNotify('Min/Max quantity must be valid whole numbers with Max >= Min.', true);
+      return;
+    }
+    setRunningSale(true);
+    try {
+      const res = await apiRequest<{
+        updatedCount: number;
+        backedUpCount: number;
+        ratePer1000: string;
+        pricePhp: number;
+        minQty: number;
+        maxQty: number;
+      }>('/api/admin/services/flash-sale', {
+        method: 'POST',
+        body: JSON.stringify({ pricePhp: price, minQty: minQ, maxQty: maxQ }),
+      });
+      onNotify(
+        `₱${res.pricePhp.toFixed(2)} Sale activated on ${res.updatedCount.toLocaleString()} services (Min ${res.minQty} / Max ${res.maxQty}). Original prices safely backed up!`,
+      );
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to activate sale.', true);
+    } finally {
+      setRunningSale(false);
+    }
+  }
+
+  async function restoreOriginalPrices() {
+    setRunningSale(true);
+    try {
+      const res = await apiRequest<{ restoredCount: number }>('/api/admin/services/flash-sale/restore', {
+        method: 'POST',
+      });
+      onNotify(
+        res.restoredCount > 0
+          ? `Sale removed! Restored original prices, min & max on ${res.restoredCount.toLocaleString()} service(s).`
+          : 'No sale backup found — prices are already at regular rates.',
+      );
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to restore original prices.', true);
+    } finally {
+      setRunningSale(false);
+    }
+  }
+
   async function runBulkAction(action: 'enable' | 'disable' | 'delete' | 'move_category') {
     if (selectedIds.size === 0) return;
     setRunningBulkAction(true);
@@ -357,8 +426,123 @@ export function AdminServicesTab({
   const allPageSelected =
     pageItems.length > 0 && pageItems.every((s) => selectedIds.has(s.id));
 
+  const previewPriceNum = Number(salePricePhp) || 0;
+  const previewMinNum = Math.max(1, Number(saleMinQty) || 100);
+  const previewMaxNum = Math.max(previewMinNum, Number(saleMaxQty) || previewMinNum);
+  const previewRatePer1k = previewPriceNum > 0 ? (previewPriceNum * 1000) / previewMinNum : 0;
+
   return (
     <div className="space-y-4">
+      {/* Reversible All-Services ₱1 Flash Sale Box */}
+      <form
+        onSubmit={activateFlashSale}
+        className={`ios-glass-card rounded-2xl p-4 space-y-3 border ${
+          saleActiveCount > 0
+            ? 'border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/25'
+            : 'border-slate-200 dark:border-slate-800'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+              <Tag className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                  All-Services ₱1 Sale (Reversible)
+                </h4>
+                {saleActiveCount > 0 ? (
+                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-200">
+                    SALE ON · {saleActiveCount.toLocaleString()} services backed up
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-slate-200/70 dark:bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                    Regular Prices
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Set all {services.length.toLocaleString()} services to sale price with fixed min/max. Your original rates are saved automatically so you can restore anytime.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={runningSale || saleActiveCount === 0}
+              onClick={() => void restoreOriginalPrices()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Remove Sale & Restore</span>
+            </button>
+            <button
+              type="submit"
+              disabled={runningSale || services.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {runningSale ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Tag className="h-3.5 w-3.5" />}
+              <span>Apply ₱{previewPriceNum || 1} Sale to All</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs items-end">
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Sale Price (PHP)</label>
+            <input
+              type="number"
+              min="0.01"
+              max="10000"
+              step="0.01"
+              required
+              value={salePricePhp}
+              onChange={(e) => setSalePricePhp(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Minimum Qty</label>
+            <input
+              type="number"
+              min="1"
+              max="1000000"
+              step="1"
+              required
+              value={saleMinQty}
+              onChange={(e) => setSaleMinQty(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Maximum Qty</label>
+            <input
+              type="number"
+              min="1"
+              max="10000000"
+              step="1"
+              required
+              value={saleMaxQty}
+              onChange={(e) => setSaleMaxQty(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+            />
+          </div>
+          <div className="rounded-lg bg-slate-900/[0.04] dark:bg-white/[0.06] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+            {previewMinNum === previewMaxNum ? (
+              <span>
+                {previewMinNum} qty = <strong>₱{previewPriceNum.toFixed(2)}</strong>
+              </span>
+            ) : (
+              <span>
+                {previewMinNum} qty = <strong>₱{previewPriceNum.toFixed(2)}</strong> · {previewRatePer1k.toFixed(2)}/1k
+              </span>
+            )}
+          </div>
+        </div>
+      </form>
+
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-56">

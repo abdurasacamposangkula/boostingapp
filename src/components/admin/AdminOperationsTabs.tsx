@@ -11,6 +11,7 @@ import {
   type ThemePresetId,
 } from '../../lib/app-themes.ts';
 import { StatusText } from '../StatusText.tsx';
+import { AdminCaptionChat } from './AdminCaptionChat.tsx';
 import type {
   AnnouncementItem,
   PaymentMethodItem,
@@ -557,12 +558,14 @@ export function AdminTicketsTab({ tickets, onRefresh, onNotify }: AdminTicketsTa
 
 interface AdminAnnouncementsTabProps {
   announcements: AnnouncementItem[];
+  siteName?: string;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
 export function AdminAnnouncementsTab({
   announcements,
+  siteName,
   onRefresh,
   onNotify,
 }: AdminAnnouncementsTabProps) {
@@ -607,6 +610,15 @@ export function AdminAnnouncementsTab({
 
   return (
     <div className="space-y-5">
+      <AdminCaptionChat
+        siteName={siteName}
+        onUseForNotice={(suggestedTitle, suggestedBody) => {
+          setTitle(suggestedTitle);
+          setBody(suggestedBody);
+        }}
+        onNotify={onNotify}
+      />
+
       <form
         onSubmit={handleCreate}
         className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
@@ -876,7 +888,14 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
                     </span>
                   )}
                 </div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">{preset.name}</p>
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">{preset.name}</p>
+                  {preset.animated && (
+                    <span className="rounded-full bg-blue-600/12 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                      Animated
+                    </span>
+                  )}
+                </div>
                 <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400 mt-0.5">
                   {preset.description}
                 </p>

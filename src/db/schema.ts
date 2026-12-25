@@ -74,6 +74,9 @@ export const services = pgTable('services', {
   serviceType: text('service_type').notNull().default('Default'), // 'Default' | 'Custom Comments' | 'Package'
   providerName: text('provider_name').notNull().default('Direct'),
   providerServiceId: text('provider_service_id'),
+  saleOriginalRate: numeric('sale_original_rate', { precision: 10, scale: 4 }),
+  saleOriginalMinQty: integer('sale_original_min_qty'),
+  saleOriginalMaxQty: integer('sale_original_max_qty'),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

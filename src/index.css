@@ -179,6 +179,90 @@
       radial-gradient(at 50% 100%, rgba(21, 94, 117, 0.12) 0px, transparent 55%);
   }
 
+  /* Animated Christmas Theme (festive red, pine green & warm gold) */
+  :root[data-theme="christmas"] {
+    --color-blue-50: #fef2f2;
+    --color-blue-100: #fee2e2;
+    --color-blue-200: #fecaca;
+    --color-blue-300: #fca5a5;
+    --color-blue-400: #f87171;
+    --color-blue-500: #ef4444;
+    --color-blue-600: #dc2626;
+    --color-blue-700: #b91c1c;
+    --color-blue-800: #991b1b;
+    --color-blue-900: #7f1d1d;
+    --color-blue-950: #450a0a;
+  }
+  :root[data-theme="christmas"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(220, 38, 38, 0.12) 0px, transparent 50%),
+      radial-gradient(at 100% 0%, rgba(22, 163, 74, 0.14) 0px, transparent 50%),
+      radial-gradient(at 50% 100%, rgba(250, 204, 21, 0.1) 0px, transparent 55%);
+  }
+  :root[data-theme="christmas"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(220, 38, 38, 0.22) 0px, transparent 50%),
+      radial-gradient(at 100% 0%, rgba(21, 128, 61, 0.22) 0px, transparent 50%),
+      radial-gradient(at 50% 100%, rgba(202, 138, 4, 0.12) 0px, transparent 55%);
+  }
+
+  /* Animated Spider-Man Theme (hero crimson & electric web blue) */
+  :root[data-theme="spiderman"] {
+    --color-blue-50: #fef2f2;
+    --color-blue-100: #fee2e2;
+    --color-blue-200: #fecaca;
+    --color-blue-300: #fca5a5;
+    --color-blue-400: #f87171;
+    --color-blue-500: #ef4444;
+    --color-blue-600: #dc2626;
+    --color-blue-700: #1d4ed8;
+    --color-blue-800: #1e40af;
+    --color-blue-900: #1e3a8a;
+    --color-blue-950: #172554;
+  }
+  :root[data-theme="spiderman"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(220, 38, 38, 0.14) 0px, transparent 48%),
+      radial-gradient(at 100% 0%, rgba(29, 78, 216, 0.14) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(30, 58, 138, 0.09) 0px, transparent 55%);
+  }
+  :root[data-theme="spiderman"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(220, 38, 38, 0.24) 0px, transparent 48%),
+      radial-gradient(at 100% 0%, rgba(29, 78, 216, 0.25) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(15, 23, 42, 0.35) 0px, transparent 55%);
+  }
+
+  /* Animated overlay keyframes (GPU-composited transform/opacity) */
+  .theme-snowflake {
+    position: absolute;
+    top: -16px;
+    animation-name: themeSnowFall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    will-change: transform;
+  }
+
+  .theme-light-bulb {
+    width: 8px;
+    height: 11px;
+    box-shadow: 0 2px 10px currentColor;
+    animation: themeLightTwinkle 1.8s ease-in-out infinite alternate;
+  }
+
+  .theme-web-pulse {
+    animation: themeWebPulse 4s ease-in-out infinite alternate;
+  }
+
+  .theme-spider-drop {
+    transform-origin: top center;
+    animation: themeSpiderSway 3.6s ease-in-out infinite;
+  }
+
+  .theme-spider-glow {
+    animation: themeWebPulse 3.5s ease-in-out infinite alternate;
+  }
+
   /* Liquid Glass card surface */
   .ios-glass-card {
     background: rgba(255, 255, 255, 0.78);
@@ -236,6 +320,47 @@
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+}
+
+@keyframes themeSnowFall {
+  0% {
+    transform: translate3d(0, -2vh, 0);
+  }
+  50% {
+    transform: translate3d(18px, 50vh, 0);
+  }
+  100% {
+    transform: translate3d(-12px, 105vh, 0);
+  }
+}
+
+@keyframes themeLightTwinkle {
+  0% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes themeWebPulse {
+  0% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes themeSpiderSway {
+  0%, 100% {
+    transform: rotate(-7deg) translateY(0px);
+  }
+  50% {
+    transform: rotate(7deg) translateY(8px);
   }
 }
 
