@@ -195,6 +195,8 @@ export const siteSettings = pgTable('site_settings', {
   pcAppUrl: text('pc_app_url').notNull().default(''),
   pcAppVersion: text('pc_app_version').notNull().default('1.0.0'),
   pcAppNotes: text('pc_app_notes').notNull().default(''),
+  themePreset: text('theme_preset').notNull().default('ocean'),
+  themeMode: text('theme_mode').notNull().default('user'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

@@ -1,6 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Pencil, Trash2, Plus, Send, Loader2, Save, Lock } from 'lucide-react';
+import { Pencil, Trash2, Plus, Send, Loader2, Save, Lock, Palette, Check } from 'lucide-react';
 import { apiRequest, formatPHP } from '../../lib/api-client.ts';
+import {
+  THEME_MODE_OPTIONS,
+  THEME_PRESETS,
+  applyThemePresetToDocument,
+  normalizeThemeMode,
+  normalizeThemePreset,
+  type ThemeModePolicy,
+  type ThemePresetId,
+} from '../../lib/app-themes.ts';
 import { StatusText } from '../StatusText.tsx';
 import type {
   AnnouncementItem,
@@ -692,6 +701,13 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
   const [pcAppUrl, setPcAppUrl] = useState(settings.pcAppUrl ?? '');
   const [pcAppVersion, setPcAppVersion] = useState(settings.pcAppVersion ?? '1.0.0');
   const [pcAppNotes, setPcAppNotes] = useState(settings.pcAppNotes ?? '');
+  const [themePreset, setThemePreset] = useState<ThemePresetId>(
+    normalizeThemePreset(settings.themePreset),
+  );
+  const [themeMode, setThemeMode] = useState<ThemeModePolicy>(
+    normalizeThemeMode(settings.themeMode),
+  );
+  const [savingTheme, setSavingTheme] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -705,6 +721,8 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     setPcAppUrl(settings.pcAppUrl ?? '');
     setPcAppVersion(settings.pcAppVersion ?? '1.0.0');
     setPcAppNotes(settings.pcAppNotes ?? '');
+    setThemePreset(normalizeThemePreset(settings.themePreset));
+    setThemeMode(normalizeThemeMode(settings.themeMode));
   }, [
     settings.siteName,
     settings.siteTagline,
@@ -716,7 +734,47 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     settings.pcAppUrl,
     settings.pcAppVersion,
     settings.pcAppNotes,
+    settings.themePreset,
+    settings.themeMode,
   ]);
+
+  function previewTheme(nextPreset: ThemePresetId) {
+    setThemePreset(nextPreset);
+    applyThemePresetToDocument(nextPreset);
+  }
+
+  async function saveThemeNow(overridePreset?: ThemePresetId, overrideMode?: ThemeModePolicy) {
+    const nextPreset = overridePreset ?? themePreset;
+    const nextMode = overrideMode ?? themeMode;
+    setSavingTheme(true);
+    try {
+      const res = await apiRequest<{ settings: SiteSettings }>('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          siteName: siteName.trim() || settings.siteName,
+          siteTagline: siteTagline.trim() || settings.siteTagline,
+          supportEmail: supportEmail.trim(),
+          allowRegistration,
+          androidApkUrl: androidApkUrl.trim(),
+          androidApkVersion: androidApkVersion.trim() || '1.0.0',
+          androidApkNotes: androidApkNotes.trim(),
+          pcAppUrl: pcAppUrl.trim(),
+          pcAppVersion: pcAppVersion.trim() || '1.0.0',
+          pcAppNotes: pcAppNotes.trim(),
+          themePreset: nextPreset,
+          themeMode: nextMode,
+        }),
+      });
+      onUpdated(res.settings);
+      applyThemePresetToDocument(res.settings.themePreset);
+      const label = THEME_PRESETS.find((t) => t.id === nextPreset)?.name ?? nextPreset;
+      onNotify(`Theme "${label}" applied to all user dashboards.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save theme.', true);
+    } finally {
+      setSavingTheme(false);
+    }
+  }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -735,10 +793,13 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
           pcAppUrl: pcAppUrl.trim(),
           pcAppVersion: pcAppVersion.trim() || '1.0.0',
           pcAppNotes: pcAppNotes.trim(),
+          themePreset,
+          themeMode,
         }),
       });
       onUpdated(res.settings);
-      onNotify(`Saved branding & app download settings for "${res.settings.siteName}".`);
+      applyThemePresetToDocument(res.settings.themePreset);
+      onNotify(`Saved branding, theme & app download settings for "${res.settings.siteName}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save site settings.', true);
     } finally {
@@ -750,11 +811,105 @@ export function AdminSettingsTab({ settings, onUpdated, onNotify }: AdminSetting
     <div className="max-w-2xl space-y-5">
       <div>
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-          Website, App Branding & Android / PC Downloads
+          Website, User Dashboard Theme & App Downloads
         </h3>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Changes apply immediately across the landing page, sign-in dialog, sidebar, App Downloads page, and browser tab title.
+          Changes apply immediately across the user dashboard, landing page, sidebar, App Downloads page, and mobile app.
         </p>
+      </div>
+
+      {/* Global User Dashboard Theme Picker */}
+      <div className="ios-glass-card rounded-[24px] p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/12 text-blue-600 dark:text-blue-400">
+              <Palette className="h-4 w-4" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                User Dashboard Theme
+              </h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Choose a color theme here — it automatically updates all member dashboards.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={savingTheme}
+            onClick={() => void saveThemeNow()}
+            className="ios-press inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
+          >
+            {savingTheme ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+            <span>Apply to All Users</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          {THEME_PRESETS.map((preset) => {
+            const active = themePreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => previewTheme(preset.id)}
+                className={`ios-press text-left rounded-2xl border p-3 transition-all ${
+                  active
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/35 ring-2 ring-blue-600/20'
+                    : 'border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center -space-x-1">
+                    {preset.swatches.map((hex) => (
+                      <span
+                        key={hex}
+                        className="h-5 w-5 rounded-full ring-2 ring-white dark:ring-slate-900"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                  {active && (
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-blue-600 text-white">
+                      <Check className="h-3 w-3" />
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">{preset.name}</p>
+                <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400 mt-0.5">
+                  {preset.description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2">
+          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+            Default Light / Dark Mode for Users
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {THEME_MODE_OPTIONS.map((opt) => {
+              const selected = themeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setThemeMode(opt.id)}
+                  className={`ios-press text-left rounded-xl border px-3 py-2 transition-colors ${
+                    selected
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/35 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/40 text-slate-600 dark:text-slate-400 hover:border-slate-300'
+                  }`}
+                >
+                  <p className="text-xs font-semibold">{opt.label}</p>
+                  <p className="text-[10px] opacity-80 mt-0.5">{opt.description}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       <form

@@ -66,6 +66,88 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Apply CHOCOPH Android launcher app icon
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          src_path = "public/chocoph-icon.jpg"
+          if not os.path.exists(src_path):
+              raise SystemExit(f"Missing icon file: {src_path}")
+
+          src = Image.open(src_path).convert("RGBA")
+          # Center-crop to square
+          w, h = src.size
+          side = min(w, h)
+          left = (w - side) // 2
+          top = (h - side) // 2
+          sq = src.crop((left, top, left + side, top + side))
+
+          # Edge average color for adaptive background
+          edge_px = sq.resize((4, 4)).getpixel((0, 0))
+          bg_hex = f"#{edge_px[0]:02X}{edge_px[1]:02X}{edge_px[2]:02X}"
+
+          res_root = "android/app/src/main/res"
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (legacy_sz, fg_sz) in densities.items():
+              out_dir = os.path.join(res_root, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              # Full-bleed square icon
+              legacy = sq.resize((legacy_sz, legacy_sz), Image.Resampling.LANCZOS)
+              legacy.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+
+              # Circular round icon
+              mask = Image.new("L", (legacy_sz, legacy_sz), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, legacy_sz - 1, legacy_sz - 1), fill=255)
+              round_img = Image.new("RGBA", (legacy_sz, legacy_sz), (0, 0, 0, 0))
+              round_img.paste(legacy, (0, 0), mask)
+              round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+
+              # Adaptive foreground (icon scaled to ~72% safe zone on transparent canvas)
+              inner_sz = int(round(fg_sz * 0.72))
+              inner = sq.resize((inner_sz, inner_sz), Image.Resampling.LANCZOS)
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+              offset = (fg_sz - inner_sz) // 2
+              fg.paste(inner, (offset, offset))
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+
+          values_dir = os.path.join(res_root, "values")
+          os.makedirs(values_dir, exist_ok=True)
+          with open(os.path.join(values_dir, "ic_launcher_background.xml"), "w") as f:
+              f.write(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<resources>\n'
+                  f'    <color name="ic_launcher_background">{bg_hex}</color>\n'
+                  '</resources>\n'
+              )
+
+          anydpi_dir = os.path.join(res_root, "mipmap-anydpi-v26")
+          os.makedirs(anydpi_dir, exist_ok=True)
+          adaptive_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '    <background android:drawable="@color/ic_launcher_background"/>\n'
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n'
+              '</adaptive-icon>\n'
+          )
+          for xml_name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              with open(os.path.join(anydpi_dir, xml_name), "w") as f:
+                  f.write(adaptive_xml)
+
+          print(f"Applied CHOCOPH launcher icon with background {bg_hex}")
+          PY
+
       - name: Build debug APK with Gradle
         working-directory: android
         run: ./gradlew assembleDebug
@@ -73,5 +155,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: proboostph-debug-apk
+          name: chocoph-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

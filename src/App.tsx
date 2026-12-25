@@ -17,10 +17,18 @@ import {
   Menu,
   X,
   Search,
+  RefreshCw,
 } from 'lucide-react';
 import { auth, logOutFirebase } from './lib/firebase.ts';
 import { apiRequest, formatPHP, setSessionToken } from './lib/api-client.ts';
 import { hasAdminPermission, isStaffAdmin } from './lib/admin-permissions.ts';
+import {
+  THEME_MODE_POLICY_KEY,
+  THEME_STORAGE_KEY,
+  applyThemePresetToDocument,
+  normalizeThemeMode,
+  normalizeThemePreset,
+} from './lib/app-themes.ts';
 import { LandingPage } from './components/LandingPage.tsx';
 import { AuthModal, type AuthModalMode } from './components/AuthModal.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
@@ -38,7 +46,7 @@ import {
   TicketsView,
 } from './components/AccountViews.tsx';
 import { AdminPanelView } from './components/AdminPanelView.tsx';
-import { AppUpdateOverlay } from './components/AppUpdateOverlay.tsx';
+import { AppUpdateOverlay, triggerManualUpdateCheck } from './components/AppUpdateOverlay.tsx';
 import type {
   AdminOverviewResponse,
   AnnouncementItem,
@@ -60,6 +68,8 @@ const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteTagline: 'Social Media Marketing Panel',
   supportEmail: 'support@proboostph.shop',
   allowRegistration: true,
+  themePreset: 'ocean',
+  themeMode: 'user',
 };
 
 interface NavEntry {
@@ -139,6 +149,31 @@ export default function App() {
       // Ignore storage errors
     }
   }, [darkMode]);
+
+  useEffect(() => {
+    try {
+      const cachedPreset = localStorage.getItem(THEME_STORAGE_KEY);
+      if (cachedPreset) applyThemePresetToDocument(cachedPreset);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    applyThemePresetToDocument(normalizeThemePreset(siteSettings.themePreset));
+    const policy = normalizeThemeMode(siteSettings.themeMode);
+    try {
+      const lastPolicy = localStorage.getItem(THEME_MODE_POLICY_KEY);
+      if (policy !== 'user' && lastPolicy !== policy) {
+        setDarkMode(policy === 'dark');
+        localStorage.setItem(THEME_MODE_POLICY_KEY, policy);
+      } else if (policy === 'user' && lastPolicy !== 'user') {
+        localStorage.setItem(THEME_MODE_POLICY_KEY, 'user');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [siteSettings.themePreset, siteSettings.themeMode]);
 
   useEffect(() => {
     document.title = `${siteSettings.siteName} — ${siteSettings.siteTagline}`;
@@ -450,6 +485,15 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => triggerManualUpdateCheck()}
+            className="ios-press flex w-full items-center justify-center gap-2 rounded-2xl border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-500/20"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Check Update</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleLogout}
             className="ios-press flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200/80 dark:border-white/10 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/10"
           >
@@ -506,7 +550,18 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="border-t border-slate-200/60 dark:border-white/10 p-4">
+            <div className="border-t border-slate-200/60 dark:border-white/10 p-4 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  triggerManualUpdateCheck();
+                }}
+                className="ios-press flex w-full items-center justify-center gap-2 rounded-2xl border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-500/20"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Check Update</span>
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}

@@ -48,6 +48,137 @@
       radial-gradient(at 50% 100%, rgba(79, 70, 229, 0.1) 0px, transparent 55%);
   }
 
+  /* Global Admin-selectable theme palettes (re-skins blue-* accent tokens across user dashboard) */
+  :root[data-theme="chocoph"] {
+    --color-blue-50: #fffbeb;
+    --color-blue-100: #fef3c7;
+    --color-blue-200: #fde68a;
+    --color-blue-300: #fcd34d;
+    --color-blue-400: #fbbf24;
+    --color-blue-500: #d97706;
+    --color-blue-600: #b45309;
+    --color-blue-700: #92400e;
+    --color-blue-800: #78350f;
+    --color-blue-900: #5c280c;
+    --color-blue-950: #3a1907;
+  }
+  :root[data-theme="chocoph"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(217, 119, 6, 0.12) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(245, 158, 11, 0.09) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(120, 53, 15, 0.07) 0px, transparent 55%);
+  }
+  :root[data-theme="chocoph"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(217, 119, 6, 0.2) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(180, 83, 9, 0.15) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(120, 53, 15, 0.14) 0px, transparent 55%);
+  }
+
+  :root[data-theme="emerald"] {
+    --color-blue-50: #ecfdf5;
+    --color-blue-100: #d1fae5;
+    --color-blue-200: #a7f3d0;
+    --color-blue-300: #6ee7b7;
+    --color-blue-400: #34d399;
+    --color-blue-500: #10b981;
+    --color-blue-600: #059669;
+    --color-blue-700: #047857;
+    --color-blue-800: #065f46;
+    --color-blue-900: #064e3b;
+    --color-blue-950: #022c22;
+  }
+  :root[data-theme="emerald"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(16, 185, 129, 0.11) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(20, 184, 166, 0.09) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(5, 150, 105, 0.06) 0px, transparent 55%);
+  }
+  :root[data-theme="emerald"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(5, 150, 105, 0.19) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(13, 148, 136, 0.13) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(6, 95, 70, 0.12) 0px, transparent 55%);
+  }
+
+  :root[data-theme="violet"] {
+    --color-blue-50: #f5f3ff;
+    --color-blue-100: #ede9fe;
+    --color-blue-200: #ddd6fe;
+    --color-blue-300: #c4b5fd;
+    --color-blue-400: #a78bfa;
+    --color-blue-500: #8b5cf6;
+    --color-blue-600: #7c3aed;
+    --color-blue-700: #6d28d9;
+    --color-blue-800: #5b21b6;
+    --color-blue-900: #4c1d95;
+    --color-blue-950: #2e1065;
+  }
+  :root[data-theme="violet"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(139, 92, 246, 0.11) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(168, 85, 247, 0.09) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(124, 58, 237, 0.06) 0px, transparent 55%);
+  }
+  :root[data-theme="violet"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(124, 58, 237, 0.2) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(192, 38, 211, 0.12) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(91, 33, 182, 0.12) 0px, transparent 55%);
+  }
+
+  :root[data-theme="rose"] {
+    --color-blue-50: #fff1f2;
+    --color-blue-100: #ffe4e6;
+    --color-blue-200: #fecdd3;
+    --color-blue-300: #fda4af;
+    --color-blue-400: #fb7185;
+    --color-blue-500: #f43f5e;
+    --color-blue-600: #e11d48;
+    --color-blue-700: #be123c;
+    --color-blue-800: #9f1239;
+    --color-blue-900: #881337;
+    --color-blue-950: #4c0519;
+  }
+  :root[data-theme="rose"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(244, 63, 94, 0.11) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(236, 72, 153, 0.08) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(225, 29, 72, 0.06) 0px, transparent 55%);
+  }
+  :root[data-theme="rose"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(225, 29, 72, 0.18) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(219, 39, 119, 0.13) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(159, 18, 57, 0.12) 0px, transparent 55%);
+  }
+
+  :root[data-theme="cyan"] {
+    --color-blue-50: #ecfeff;
+    --color-blue-100: #cffafe;
+    --color-blue-200: #a5f3fc;
+    --color-blue-300: #67e8f9;
+    --color-blue-400: #22d3ee;
+    --color-blue-500: #06b6d4;
+    --color-blue-600: #0891b2;
+    --color-blue-700: #0e7490;
+    --color-blue-800: #155e75;
+    --color-blue-900: #164e63;
+    --color-blue-950: #083344;
+  }
+  :root[data-theme="cyan"] .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(6, 182, 212, 0.11) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(20, 184, 166, 0.09) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(8, 145, 178, 0.06) 0px, transparent 55%);
+  }
+  :root[data-theme="cyan"].dark .ios-canvas {
+    background-image:
+      radial-gradient(at 0% 0%, rgba(8, 145, 178, 0.2) 0px, transparent 52%),
+      radial-gradient(at 100% 0%, rgba(13, 148, 136, 0.13) 0px, transparent 48%),
+      radial-gradient(at 50% 100%, rgba(21, 94, 117, 0.12) 0px, transparent 55%);
+  }
+
   /* Liquid Glass card surface */
   .ios-glass-card {
     background: rgba(255, 255, 255, 0.78);

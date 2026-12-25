@@ -145,6 +145,8 @@ export interface SiteSettings {
   pcAppUrl?: string;
   pcAppVersion?: string;
   pcAppNotes?: string;
+  themePreset?: string;
+  themeMode?: string;
   updatedAt?: string;
 }
 

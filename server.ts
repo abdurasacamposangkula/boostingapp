@@ -148,6 +148,8 @@ app.get('/api/app-version', async (_req, res) => {
       pcAppVersion: settings.pcAppVersion ?? '1.0.0',
       pcAppUrl: settings.pcAppUrl ?? '',
       pcAppNotes: settings.pcAppNotes ?? '',
+      themePreset: settings.themePreset ?? 'ocean',
+      themeMode: settings.themeMode ?? 'user',
     });
   } catch {
     res.json({
@@ -161,6 +163,8 @@ app.get('/api/app-version', async (_req, res) => {
       pcAppVersion: '1.0.0',
       pcAppUrl: '',
       pcAppNotes: '',
+      themePreset: 'ocean',
+      themeMode: 'user',
     });
   }
 });

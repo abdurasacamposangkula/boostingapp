@@ -28,6 +28,8 @@ export const DEFAULT_SITE_SETTINGS = {
   pcAppUrl: '',
   pcAppVersion: '1.0.0',
   pcAppNotes: '',
+  themePreset: 'ocean',
+  themeMode: 'user',
 };
 
 export async function getSiteSettings() {

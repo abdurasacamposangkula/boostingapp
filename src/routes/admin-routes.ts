@@ -234,6 +234,11 @@ const siteSettingsSchema = z.object({
     .refine((v) => v === '' || isSafeHttpUrl(v), 'PC app link must start with https:// or http://'),
   pcAppVersion: z.string().trim().max(40).optional().default('1.0.0'),
   pcAppNotes: z.string().trim().max(500).optional().default(''),
+  themePreset: z
+    .enum(['ocean', 'chocoph', 'emerald', 'violet', 'rose', 'cyan'])
+    .optional()
+    .default('ocean'),
+  themeMode: z.enum(['user', 'light', 'dark']).optional().default('user'),
 });
 
 adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, res) => {
@@ -259,6 +264,8 @@ adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, r
         pcAppUrl: parsed.data.pcAppUrl,
         pcAppVersion: parsed.data.pcAppVersion || '1.0.0',
         pcAppNotes: parsed.data.pcAppNotes,
+        themePreset: parsed.data.themePreset,
+        themeMode: parsed.data.themeMode,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -274,6 +281,8 @@ adminRouter.patch('/settings', requireAdminPermission('settings'), async (req, r
           pcAppUrl: parsed.data.pcAppUrl,
           pcAppVersion: parsed.data.pcAppVersion || '1.0.0',
           pcAppNotes: parsed.data.pcAppNotes,
+          themePreset: parsed.data.themePreset,
+          themeMode: parsed.data.themeMode,
           updatedAt: now,
         },
       })
