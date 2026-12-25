@@ -732,6 +732,7 @@ export default function App() {
               loading={loadingView}
               siteSettings={siteSettings}
               onSettingsChanged={(next) => setSiteSettings(next)}
+              onCurrentUserUpdated={(next) => setUser(next)}
               onRefresh={() => void loadAdmin()}
             />
           )}

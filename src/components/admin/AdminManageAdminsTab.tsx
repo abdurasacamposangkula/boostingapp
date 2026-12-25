@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ShieldCheck,
   UserPlus,
@@ -11,8 +11,10 @@ import {
   Loader2,
   Crown,
   X,
+  KeyRound,
+  ArrowRightLeft,
 } from 'lucide-react';
-import { apiRequest } from '../../lib/api-client.ts';
+import { apiRequest, setSessionToken } from '../../lib/api-client.ts';
 import {
   ADMIN_PERMISSION_DEFS,
   type AdminPermission,
@@ -21,7 +23,8 @@ import type { UserProfile } from '../../types.ts';
 
 interface AdminManageAdminsTabProps {
   users: UserProfile[];
-  currentUserId: number;
+  currentUser: UserProfile;
+  onCurrentUserUpdated: (next: UserProfile) => void;
   onRefresh: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -34,10 +37,12 @@ const PRESETS: Array<{ label: string; perms: AdminPermission[] }> = [
 
 export function AdminManageAdminsTab({
   users,
-  currentUserId,
+  currentUser,
+  onCurrentUserUpdated,
   onRefresh,
   onNotify,
 }: AdminManageAdminsTabProps) {
+  const currentUserId = currentUser.id;
   const [mode, setMode] = useState<'create' | 'promote'>('create');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -48,10 +53,36 @@ export function AdminManageAdminsTab({
   );
   const [saving, setSaving] = useState(false);
 
+  // Owner (Super Admin) self Gmail & password update
+  const [ownerName, setOwnerName] = useState(currentUser.name);
+  const [ownerEmail, setOwnerEmail] = useState(currentUser.email);
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
+  const [savingOwner, setSavingOwner] = useState(false);
+
+  useEffect(() => {
+    setOwnerName(currentUser.name);
+    setOwnerEmail(currentUser.email);
+  }, [currentUser.name, currentUser.email]);
+
   // Edit existing sub-admin permissions
   const [editingAdmin, setEditingAdmin] = useState<UserProfile | null>(null);
   const [editPerms, setEditPerms] = useState<Set<AdminPermission>>(new Set());
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Edit existing sub-admin Gmail / name / password
+  const [credTarget, setCredTarget] = useState<UserProfile | null>(null);
+  const [credName, setCredName] = useState('');
+  const [credEmail, setCredEmail] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [showCredPassword, setShowCredPassword] = useState(false);
+  const [savingCred, setSavingCred] = useState(false);
+
+  // Transfer Ownership modal
+  const [transferTarget, setTransferTarget] = useState<UserProfile | null>(null);
+  const [transferConfirmEmail, setTransferConfirmEmail] = useState('');
+  const [oldOwnerRole, setOldOwnerRole] = useState<'subadmin' | 'user'>('subadmin');
+  const [transferring, setTransferring] = useState(false);
 
   const staffUsers = useMemo(
     () =>
@@ -79,6 +110,38 @@ export function AdminManageAdminsTab({
   function setAllPerms(perms: AdminPermission[], isEdit = false) {
     const setter = isEdit ? setEditPerms : setSelectedPerms;
     setter(new Set(perms));
+  }
+
+  async function handleSaveOwner(e: FormEvent) {
+    e.preventDefault();
+    setSavingOwner(true);
+    try {
+      const res = await apiRequest<{ user: UserProfile; token?: string }>(
+        `/api/admin/users/${currentUser.id}/credentials`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: ownerName.trim(),
+            email: ownerEmail.trim().toLowerCase(),
+            password: ownerPassword,
+          }),
+        },
+      );
+      if (res.token) {
+        setSessionToken(res.token);
+      }
+      onCurrentUserUpdated(res.user);
+      setOwnerPassword('');
+      setShowOwnerPassword(false);
+      onNotify(
+        `Owner account updated (${res.user.email}).${ownerPassword ? ' New password saved.' : ''}`,
+      );
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update owner account.', true);
+    } finally {
+      setSavingOwner(false);
+    }
   }
 
   async function handleAddSubAdmin(e: FormEvent) {
@@ -133,6 +196,47 @@ export function AdminManageAdminsTab({
     setEditPerms(new Set(current));
   }
 
+  function openCredEdit(u: UserProfile) {
+    setCredTarget(u);
+    setCredName(u.name);
+    setCredEmail(u.email);
+    setCredPassword('');
+    setShowCredPassword(false);
+  }
+
+  async function saveCredEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!credTarget) return;
+    setSavingCred(true);
+    try {
+      const res = await apiRequest<{ user: UserProfile; token?: string }>(
+        `/api/admin/users/${credTarget.id}/credentials`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: credName.trim(),
+            email: credEmail.trim().toLowerCase(),
+            password: credPassword,
+          }),
+        },
+      );
+      if (res.token && credTarget.id === currentUserId) {
+        setSessionToken(res.token);
+      }
+      if (credTarget.id === currentUserId) {
+        onCurrentUserUpdated(res.user);
+      }
+      onNotify(`Updated Gmail/login for ${res.user.email}.`);
+      setCredTarget(null);
+      setCredPassword('');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update login details.', true);
+    } finally {
+      setSavingCred(false);
+    }
+  }
+
   async function saveEditPermissions(e: FormEvent) {
     e.preventDefault();
     if (!editingAdmin) return;
@@ -167,8 +271,126 @@ export function AdminManageAdminsTab({
     }
   }
 
+  async function handleTransferOwner(e: FormEvent) {
+    e.preventDefault();
+    if (!transferTarget) return;
+    setTransferring(true);
+    try {
+      const res = await apiRequest<{
+        newOwner: UserProfile;
+        previousOwner: UserProfile;
+      }>(`/api/admin/admins/${transferTarget.id}/transfer-owner`, {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmEmail: transferConfirmEmail.trim().toLowerCase(),
+          oldOwnerRole,
+        }),
+      });
+      onCurrentUserUpdated(res.previousOwner);
+      setTransferTarget(null);
+      setTransferConfirmEmail('');
+      onNotify(
+        `Ownership transferred to ${res.newOwner.email}. Your account is now ${
+          res.previousOwner.role === 'subadmin' ? 'Sub-Admin (full sections)' : 'Member'
+        }.`,
+      );
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to transfer ownership.', true);
+    } finally {
+      setTransferring(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
+      {/* Owner Account Gmail & Password Card */}
+      <form
+        onSubmit={handleSaveOwner}
+        className="ios-glass-card rounded-2xl p-5 space-y-4 border border-amber-300/60 dark:border-amber-500/30"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+              <Crown className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Owner Account (Change Gmail & Password)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Update your Super Admin display name, Gmail login, or password. Changing Gmail or password signs out other old devices.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+            Super Admin Only
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block text-slate-500 mb-1">Owner Name</label>
+            <input
+              required
+              minLength={2}
+              maxLength={80}
+              value={ownerName}
+              onChange={(e) => setOwnerName(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-500 mb-1">Owner Gmail / Email</label>
+            <input
+              type="email"
+              required
+              maxLength={160}
+              value={ownerEmail}
+              onChange={(e) => setOwnerEmail(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-500 mb-1">New Password (optional)</label>
+            <div className="relative">
+              <input
+                type={showOwnerPassword ? 'text' : 'password'}
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={ownerPassword}
+                onChange={(e) => setOwnerPassword(e.target.value)}
+                placeholder="Leave blank to keep"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3 pr-9 py-2"
+              />
+              <button
+                type="button"
+                onClick={() => setShowOwnerPassword((v) => !v)}
+                aria-label={showOwnerPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showOwnerPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Note: If you sign in with Google, also update <code className="font-mono">ADMIN_EMAIL</code> in Secrets if configured.
+          </p>
+          <button
+            type="submit"
+            disabled={savingOwner}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+          >
+            {savingOwner ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+            <span>Save Owner Login</span>
+          </button>
+        </div>
+      </form>
+
       {/* Add Sub-Admin Card */}
       <form
         onSubmit={handleAddSubAdmin}
@@ -464,6 +686,188 @@ export function AdminManageAdminsTab({
         </div>
       )}
 
+      {/* Edit Staff Gmail & Password Modal */}
+      {credTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4">
+          <form
+            onSubmit={saveCredEdit}
+            className="ios-glass-card w-full max-w-md rounded-2xl p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Edit Login — {credTarget.name}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Change display name, Gmail address, or set a new password.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCredTarget(null)}
+                className="rounded-full p-1.5 hover:bg-slate-200/70 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-slate-500 mb-1">Full Name</label>
+                <input
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={credName}
+                  onChange={(e) => setCredName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Gmail / Email Address</label>
+                <input
+                  type="email"
+                  required
+                  maxLength={160}
+                  value={credEmail}
+                  onChange={(e) => setCredEmail(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">New Password (leave blank to keep current)</label>
+                <div className="relative">
+                  <input
+                    type={showCredPassword ? 'text' : 'password'}
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder="Min 8 characters"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3 pr-9 py-2"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCredPassword((v) => !v)}
+                    aria-label={showCredPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showCredPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setCredTarget(null)}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCred}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
+              >
+                {savingCred && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Save Login</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Transfer Ownership Modal */}
+      {transferTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleTransferOwner}
+            className="ios-glass-card w-full max-w-md rounded-2xl p-5 space-y-4 text-xs border border-amber-300/60 dark:border-amber-500/40"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Crown className="h-5 w-5 text-amber-500 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Transfer Ownership (Make Owner)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Hand over Super Admin ownership to <strong>{transferTarget.email}</strong>.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferTarget(null)}
+                className="rounded-full p-1 hover:bg-slate-200/70 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 p-3 text-[11px] text-amber-900 dark:text-amber-200">
+              Only the new Owner will be able to edit payment accounts and manage the Owner role after this transfer.
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">
+                Your Role After Transfer
+              </label>
+              <select
+                value={oldOwnerRole}
+                onChange={(e) => setOldOwnerRole(e.target.value as 'subadmin' | 'user')}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              >
+                <option value="subadmin">Keep me as Sub-Admin (all sections)</option>
+                <option value="user">Change me to regular Member</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">
+                Type <strong>{transferTarget.email}</strong> to confirm
+              </label>
+              <input
+                type="email"
+                required
+                value={transferConfirmEmail}
+                onChange={(e) => setTransferConfirmEmail(e.target.value)}
+                placeholder={transferTarget.email}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setTransferTarget(null)}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  transferring ||
+                  transferConfirmEmail.trim().toLowerCase() !== transferTarget.email.toLowerCase()
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {transferring ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                )}
+                <span>Confirm Transfer</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Active Admins & Sub-Admins List */}
       <div className="overflow-x-auto ios-glass-card rounded-2xl">
         <div className="px-5 py-3.5 border-b border-slate-200/70 dark:border-white/10 flex items-center justify-between">
@@ -501,7 +905,7 @@ export function AdminManageAdminsTab({
                     {isOwner ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                         <Crown className="h-3 w-3" />
-                        Super Admin
+                        Owner / Super Admin
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
@@ -534,16 +938,45 @@ export function AdminManageAdminsTab({
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     {isOwner ? (
-                      <span className="text-[11px] text-slate-400">Locked</span>
+                      <button
+                        type="button"
+                        onClick={() => openCredEdit(u)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-700 px-2.5 py-1.5 font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                      >
+                        <KeyRound className="h-3 w-3" />
+                        <span>Edit Login</span>
+                      </button>
                     ) : (
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() => openCredEdit(u)}
+                          title="Change Gmail or password"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <KeyRound className="h-3 w-3" />
+                          <span>Login</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEdit(u)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
                           <Pencil className="h-3 w-3" />
-                          <span>Edit Access</span>
+                          <span>Access</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTransferTarget(u);
+                            setTransferConfirmEmail('');
+                            setOldOwnerRole('subadmin');
+                          }}
+                          title="Transfer Owner role to this account"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-700 px-2 py-1.5 font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                        >
+                          <Crown className="h-3 w-3" />
+                          <span>Make Owner</span>
                         </button>
                         <button
                           type="button"

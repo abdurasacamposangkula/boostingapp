@@ -10,6 +10,7 @@ import {
   providerConfigs,
   serviceCategories,
   services,
+  sessions,
   siteSettings,
   tickets,
   transactions,
@@ -19,6 +20,7 @@ import { getAdminOverview } from '../db/queries.ts';
 import { ensureCatalogSeeded } from '../db/seed.ts';
 import crypto from 'node:crypto';
 import {
+  SESSION_COOKIE_NAME,
   requireAdmin,
   requireAdminAccess,
   requireAdminPermission,
@@ -30,6 +32,7 @@ import {
   decryptProviderSecret,
   encryptProviderSecret,
   generatePasswordResetToken,
+  generateSessionToken,
   hashPassword,
   isAllowedExternalProviderUrl,
   isSafeHttpUrl,
@@ -1163,6 +1166,152 @@ adminRouter.patch('/users/:id', requireAdminPermission('users'), async (req: Aut
   }
 });
 
+const adminUserCredentialsSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters.').max(80).optional(),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Enter a valid Gmail / email address.')
+    .max(160)
+    .optional(),
+  password: z
+    .string()
+    .max(128)
+    .refine(
+      (v) => v === '' || v.length >= 8,
+      'New password must be at least 8 characters (or leave blank to keep current).',
+    )
+    .optional(),
+});
+
+const ADMIN_SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+adminRouter.patch('/users/:id/credentials', requireAdminPermission('users'), async (req: AuthRequest, res) => {
+  const userId = Number(req.params['id']);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+
+  const parsed = adminUserCredentialsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid account update.' });
+    return;
+  }
+
+  const nextName = parsed.data.name;
+  const nextEmail = parsed.data.email?.trim().toLowerCase();
+  const rawPassword = parsed.data.password ?? '';
+  const hasNewPassword = rawPassword.length > 0;
+
+  if (nextName === undefined && nextEmail === undefined && !hasNewPassword) {
+    res.status(400).json({ error: 'Provide a name, Gmail/email, or new password to update.' });
+    return;
+  }
+
+  try {
+    const [target] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const actorIsSuper = isSuperAdmin(req.authUser);
+    const isSelf = target.id === req.authUser!.id;
+    if (!actorIsSuper && (target.role === 'admin' || target.role === 'subadmin')) {
+      res.status(403).json({ error: 'Only the Super Admin (Owner) can edit admin credentials.' });
+      return;
+    }
+
+    const emailChanged = nextEmail !== undefined && nextEmail !== target.email.toLowerCase();
+    if (emailChanged && nextEmail) {
+      const [conflict] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.email, nextEmail), ne(users.id, userId)))
+        .limit(1);
+      if (conflict) {
+        res.status(409).json({ error: `${nextEmail} is already used by another account.` });
+        return;
+      }
+    }
+
+    // Prevent Owner from locking themselves out when switching Gmail without a password
+    if (isSelf && emailChanged && !hasNewPassword && !target.passwordHash) {
+      res.status(400).json({
+        error: 'Please set a new password (min 8 characters) when changing your Owner Gmail so you stay signed in.',
+      });
+      return;
+    }
+
+    const passwordHash = hasNewPassword ? await hashPassword(rawPassword) : undefined;
+    const isFirebaseUid =
+      emailChanged &&
+      !target.uid.startsWith('local_') &&
+      !target.uid.startsWith('subadmin_') &&
+      !target.uid.startsWith('member_seed_');
+
+    const newUid = isFirebaseUid ? `local_${crypto.randomBytes(12).toString('hex')}` : undefined;
+
+    let freshToken: string | undefined;
+    const updatedUser = await db.transaction(async (tx) => {
+      const updateSet: Record<string, unknown> = { updatedAt: new Date() };
+      if (nextName !== undefined) updateSet['name'] = nextName;
+      if (emailChanged && nextEmail) updateSet['email'] = nextEmail;
+      if (newUid) updateSet['uid'] = newUid;
+      if (passwordHash) updateSet['passwordHash'] = passwordHash;
+
+      const [updated] = await tx
+        .update(users)
+        .set(updateSet)
+        .where(eq(users.id, userId))
+        .returning();
+
+      if (emailChanged || hasNewPassword) {
+        // Revoke all old sessions so old credentials/devices are signed out
+        await tx.delete(sessions).where(eq(sessions.userId, userId));
+
+        if (isSelf && (updated?.passwordHash || hasNewPassword)) {
+          const issued = generateSessionToken();
+          freshToken = issued.token;
+          await tx.insert(sessions).values({
+            userId,
+            tokenHash: issued.tokenHash,
+            expiresAt: new Date(Date.now() + ADMIN_SESSION_DURATION_MS),
+          });
+        }
+      }
+
+      return updated;
+    });
+
+    if (!updatedUser) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (freshToken) {
+      res.cookie(SESSION_COOKIE_NAME, freshToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: ADMIN_SESSION_DURATION_MS,
+        path: '/',
+      });
+    }
+
+    res.json({
+      user: sanitizeUser(updatedUser),
+      ...(freshToken ? { token: freshToken } : {}),
+    });
+  } catch (error) {
+    console.error('PATCH /api/admin/users/:id/credentials failed:', error);
+    res.status(500).json({ error: 'Unable to update account credentials.' });
+  }
+});
+
 const adminAdjustBalanceSchema = z.object({
   amount: z.coerce.number().finite().refine((v) => v !== 0, 'Amount cannot be zero.'),
   reason: z.string().trim().min(3).max(200),
@@ -2260,6 +2409,82 @@ adminRouter.delete('/admins/:id', requireAdmin, async (req: AuthRequest, res) =>
   } catch (error) {
     console.error('DELETE /api/admin/admins/:id failed:', error);
     res.status(500).json({ error: 'Unable to remove sub-admin role.' });
+  }
+});
+
+const transferOwnerSchema = z.object({
+  confirmEmail: z.string().trim().toLowerCase().email('Enter the exact email address to confirm.'),
+  oldOwnerRole: z.enum(['subadmin', 'user']).default('subadmin'),
+});
+
+adminRouter.post('/admins/:id/transfer-owner', requireAdmin, async (req: AuthRequest, res) => {
+  const targetId = Number(req.params['id']);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Invalid target account ID.' });
+    return;
+  }
+  if (targetId === req.authUser!.id) {
+    res.status(400).json({ error: 'You are already the Super Admin (Owner).' });
+    return;
+  }
+
+  const parsed = transferOwnerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid ownership transfer request.' });
+    return;
+  }
+
+  try {
+    const [target] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    if (target.status !== 'active') {
+      res.status(400).json({ error: 'Target account must be active before transferring ownership.' });
+      return;
+    }
+    if (parsed.data.confirmEmail !== target.email.toLowerCase()) {
+      res.status(400).json({ error: `Confirmation email must match "${target.email}".` });
+      return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const now = new Date();
+      const [newOwner] = await tx
+        .update(users)
+        .set({
+          role: 'admin',
+          adminPermissions: '[]',
+          status: 'active',
+          updatedAt: now,
+        })
+        .where(eq(users.id, targetId))
+        .returning();
+
+      const [previousOwner] = await tx
+        .update(users)
+        .set({
+          role: parsed.data.oldOwnerRole,
+          adminPermissions:
+            parsed.data.oldOwnerRole === 'subadmin'
+              ? JSON.stringify(ALL_ADMIN_PERMISSIONS)
+              : '[]',
+          updatedAt: now,
+        })
+        .where(eq(users.id, req.authUser!.id))
+        .returning();
+
+      return { newOwner, previousOwner };
+    });
+
+    res.json({
+      newOwner: sanitizeUser(result.newOwner),
+      previousOwner: sanitizeUser(result.previousOwner),
+    });
+  } catch (error) {
+    console.error('POST /api/admin/admins/:id/transfer-owner failed:', error);
+    res.status(500).json({ error: 'Unable to transfer ownership right now.' });
   }
 });
 

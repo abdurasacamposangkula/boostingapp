@@ -40,8 +40,10 @@ import {
   ShieldCheck,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
-import { apiRequest, formatPHP } from '../lib/api-client.ts';
+import { apiRequest, formatPHP, setSessionToken } from '../lib/api-client.ts';
 import { hasAdminPermission, isSuperAdmin, type AdminPermission } from '../lib/admin-permissions.ts';
 import { downloadCsv } from '../lib/csv-export.ts';
 import { StatusText } from './StatusText.tsx';
@@ -63,6 +65,7 @@ interface AdminPanelViewProps {
   loading: boolean;
   siteSettings: SiteSettings;
   onSettingsChanged: (next: SiteSettings) => void;
+  onCurrentUserUpdated: (next: UserProfile) => void;
   onRefresh: () => void;
 }
 
@@ -74,6 +77,7 @@ export function AdminPanelView({
   loading,
   siteSettings,
   onSettingsChanged,
+  onCurrentUserUpdated,
   onRefresh,
 }: AdminPanelViewProps) {
   const [tab, setTab] = useState<AdminTab>('analytics');
@@ -111,6 +115,12 @@ export function AdminPanelView({
     resetUrl: string;
     expiresAt: string;
   } | null>(null);
+  const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+  const [editUserEmail, setEditUserEmail] = useState('');
+  const [editUserPassword, setEditUserPassword] = useState('');
+  const [showEditUserPassword, setShowEditUserPassword] = useState(false);
+  const [savingUserCreds, setSavingUserCreds] = useState(false);
 
   const notify = (text: string, isError = false) => setFeedback({ text, isError });
 
@@ -307,6 +317,49 @@ export function AdminPanelView({
       notify(`Generated 30-minute single-use reset link for ${res.email}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to generate reset link.', true);
+    }
+  }
+
+  function openUserEditor(u: UserProfile) {
+    setEditingUser(u);
+    setEditUserName(u.name);
+    setEditUserEmail(u.email);
+    setEditUserPassword('');
+    setShowEditUserPassword(false);
+  }
+
+  async function saveUserCredentials(e: FormEvent) {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingUserCreds(true);
+    try {
+      const res = await apiRequest<{ user: UserProfile; token?: string }>(
+        `/api/admin/users/${editingUser.id}/credentials`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: editUserName.trim(),
+            email: editUserEmail.trim().toLowerCase(),
+            password: editUserPassword,
+          }),
+        },
+      );
+      if (res.token && editingUser.id === currentUser.id) {
+        setSessionToken(res.token);
+      }
+      if (editingUser.id === currentUser.id) {
+        onCurrentUserUpdated(res.user);
+      }
+      notify(
+        `Updated login for ${res.user.email}.${editUserPassword ? ' New password saved.' : ''}`,
+      );
+      setEditingUser(null);
+      setEditUserPassword('');
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update user login.', true);
+    } finally {
+      setSavingUserCreds(false);
     }
   }
 
@@ -1117,6 +1170,16 @@ export function AdminPanelView({
                       >
                         Balance
                       </button>
+                      {(owner || (u.role !== 'admin' && u.role !== 'subadmin')) && (
+                        <button
+                          type="button"
+                          title="Edit name, Gmail, or password"
+                          onClick={() => openUserEditor(u)}
+                          className="inline-flex items-center p-1 rounded text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         title="Generate password reset link"
@@ -1262,7 +1325,8 @@ export function AdminPanelView({
       {effectiveTab === 'admins' && owner && (
         <AdminManageAdminsTab
           users={overview.users}
-          currentUserId={currentUser.id}
+          currentUser={currentUser}
+          onCurrentUserUpdated={onCurrentUserUpdated}
           onRefresh={onRefresh}
           onNotify={notify}
         />
@@ -1372,6 +1436,102 @@ export function AdminPanelView({
               >
                 <Loader2 className="hidden" />
                 <span>Save Order</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit User Gmail & Password Modal */}
+      {editingUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]">
+          <form
+            onSubmit={saveUserCredentials}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Edit Account #{editingUser.id}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Change name, Gmail / email, or set a new password.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="p-1 text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">Full Name</label>
+              <input
+                required
+                minLength={2}
+                maxLength={80}
+                value={editUserName}
+                onChange={(e) => setEditUserName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">Gmail / Email Address</label>
+              <input
+                type="email"
+                required
+                maxLength={160}
+                value={editUserEmail}
+                onChange={(e) => setEditUserEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">
+                New Password (leave blank to keep current)
+              </label>
+              <div className="relative">
+                <input
+                  type={showEditUserPassword ? 'text' : 'password'}
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={editUserPassword}
+                  onChange={(e) => setEditUserPassword(e.target.value)}
+                  placeholder="Min 8 characters"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3 pr-9 py-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowEditUserPassword((v) => !v)}
+                  aria-label={showEditUserPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showEditUserPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingUserCreds}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
+              >
+                {savingUserCreds && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Save Changes</span>
               </button>
             </div>
           </form>
