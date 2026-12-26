@@ -47,6 +47,7 @@ export interface ServiceItem {
   cancelAvailable: boolean;
   serviceType: string;
   providerName: string;
+  providerServiceId?: string | null;
   saleOriginalRate?: string | null;
   saleOriginalMinQty?: number | null;
   saleOriginalMaxQty?: number | null;
@@ -153,6 +154,20 @@ export interface SiteSettings {
   updatedAt?: string;
 }
 
+export interface VoucherItem {
+  id: number;
+  code: string;
+  amount: string;
+  status: 'unused' | 'used' | string;
+  notes: string | null;
+  createdByUserId: number | null;
+  usedByUserId: number | null;
+  usedByName: string | null;
+  usedByEmail: string | null;
+  usedAt: string | null;
+  createdAt: string;
+}
+
 export interface DashboardResponse {
   user: UserProfile;
   stats: {
@@ -178,6 +193,7 @@ export interface ProviderConfigItem {
   apiUrl: string;
   apiKeyEnvVar?: string;
   hasApiKey: boolean;
+  keyReadable?: boolean;
   apiKeyHint: string | null;
   currency: string;
   exchangeRate: string;

@@ -14,7 +14,7 @@ import {
   users,
 } from './schema.ts';
 import { parseAdminPermissions } from '../lib/admin-permissions.ts';
-import { submitOrderToProvider } from '../lib/provider-api.ts';
+import { resolveProviderApiKey, submitOrderToProvider } from '../lib/provider-api.ts';
 
 export const DEFAULT_SITE_SETTINGS = {
   id: 1,
@@ -213,50 +213,24 @@ export async function placeSingleOrder(input: {
     }
 
     if (forward.mode === 'rejected') {
-      // Explicitly rejected before fulfillment — atomically refund customer wallet
-      await db.transaction(async (tx) => {
-        const [canceled] = await tx
-          .update(orders)
-          .set({
-            status: 'Canceled',
-            providerName: forward.providerName,
-            providerError: forward.error,
-            updatedAt: new Date(),
-          })
-          .where(and(eq(orders.id, localResult.order.id), eq(orders.status, 'Pending')))
-          .returning();
-
-        if (!canceled) return;
-
-        const refundAmount = Number(localResult.order.charge).toFixed(4);
-        const [refundedUser] = await tx
-          .update(users)
-          .set({
-            balance: sql`${users.balance} + ${refundAmount}::numeric`,
-            totalSpent: sql`GREATEST(0, ${users.totalSpent} - ${refundAmount}::numeric)`,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, input.userId))
-          .returning();
-
-        if (refundedUser) {
-          await tx.insert(transactions).values({
-            userId: input.userId,
-            type: 'refund',
-            paymentMethod: 'Wallet',
-            referenceNo: `REF-ORD-${localResult.order.id}`,
-            amount: refundAmount,
-            balanceAfter: refundedUser.balance,
-            status: 'Completed',
-            notes: `Auto-refund: provider rejected order #${localResult.order.id}`,
-          });
-        }
-      });
+      // Keep order Pending with the exact provider error so Admin Panel always shows
+      // the Send/Retry button after fixing API keys, balance, or provider settings.
+      // Admin can still manually cancel & refund from Edit Order if needed.
+      const [updatedOrder] = await db
+        .update(orders)
+        .set({
+          providerName: forward.providerName,
+          providerError: forward.error,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, localResult.order.id))
+        .returning();
 
       return {
-        ok: false as const,
-        status: 400,
-        error: `Order could not be sent to provider and your wallet was refunded: ${forward.error}`,
+        ok: true as const,
+        order: updatedOrder ?? localResult.order,
+        balance: localResult.balance,
+        totalSpent: localResult.totalSpent,
       };
     }
 
@@ -511,12 +485,14 @@ export async function getAdminOverview() {
 
     const providers = rawProviders.map((p) => {
       const envVal = p.apiKeyEnvVar ? process.env[p.apiKeyEnvVar]?.trim() : '';
+      const resolved = resolveProviderApiKey(p);
       return {
         id: p.id,
         name: p.name,
         apiUrl: p.apiUrl,
         apiKeyEnvVar: p.apiKeyEnvVar,
         hasApiKey: Boolean(p.encryptedApiKey || envVal),
+        keyReadable: Boolean(resolved.key),
         apiKeyHint: p.apiKeyHint ?? (envVal ? 'ENV' : null),
         currency: p.currency,
         exchangeRate: p.exchangeRate,

@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Monitor,
   RefreshCw,
+  Ticket,
 } from 'lucide-react';
 import { apiRequest, formatPHP } from '../lib/api-client.ts';
 import { StatusText } from './StatusText.tsx';
@@ -70,8 +71,41 @@ export function AddFundsView({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  // Voucher redeem state
+  const [voucherCode, setVoucherCode] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const [voucherError, setVoucherError] = useState('');
+  const [voucherSuccess, setVoucherSuccess] = useState('');
+
   const selectedMethod =
     activeMethods.find((m) => m.name === paymentMethod) ?? activeMethods[0];
+
+  async function handleRedeemVoucher(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = voucherCode.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleaned) return;
+    setVoucherError('');
+    setVoucherSuccess('');
+    setRedeeming(true);
+    try {
+      const res = await apiRequest<{
+        voucher: { code: string; amount: string };
+        balance: string;
+      }>('/api/wallet/redeem-voucher', {
+        method: 'POST',
+        body: JSON.stringify({ code: cleaned }),
+      });
+      setVoucherSuccess(
+        `Voucher ${res.voucher.code} redeemed! Added ${formatPHP(res.voucher.amount)} to your wallet (New balance: ${formatPHP(res.balance)}).`,
+      );
+      setVoucherCode('');
+      onSubmitted();
+    } catch (err) {
+      setVoucherError(err instanceof Error ? err.message : 'Unable to redeem voucher code.');
+    } finally {
+      setRedeeming(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -206,21 +240,75 @@ export function AddFundsView({
           </button>
         </form>
 
-        <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Current PHP Wallet Balance
-            </p>
-            <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {formatPHP(balance)}
-            </p>
-            <p className="mt-4 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-              Every deposit, order debit, refund, and admin balance adjustment is permanently logged inside PostgreSQL so your balance stays accurate across both web and Android.
-            </p>
+        <div className="lg:col-span-6 space-y-6">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between">
+            <div>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Current PHP Wallet Balance
+              </p>
+              <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {formatPHP(balance)}
+              </p>
+              <p className="mt-4 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                Every deposit, voucher credit, order debit, refund, and admin balance adjustment is permanently logged inside PostgreSQL so your balance stays accurate across both web and Android.
+              </p>
+            </div>
+            <div className="mt-6 border-t border-slate-200 dark:border-slate-800 pt-4 text-xs text-slate-500 dark:text-slate-400">
+              Admin users can approve or reject pending deposit requests inside the Admin Console.
+            </div>
           </div>
-          <div className="mt-6 border-t border-slate-200 dark:border-slate-800 pt-4 text-xs text-slate-500 dark:text-slate-400">
-            Admin users can approve or reject pending deposit requests inside the Admin Console.
-          </div>
+
+          <form
+            onSubmit={handleRedeemVoucher}
+            className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-white dark:bg-slate-900 p-6 space-y-3"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+                <Ticket className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Redeem Voucher Code
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Enter a one-time voucher code to instantly credit your PHP wallet.
+                </p>
+              </div>
+            </div>
+
+            {voucherError && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300">
+                {voucherError}
+              </div>
+            )}
+            {voucherSuccess && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {voucherSuccess}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <input
+                type="text"
+                required
+                value={voucherCode}
+                onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
+                placeholder="e.g. CHOCO-A7K9-M2P4"
+                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 font-mono text-sm uppercase tracking-wider text-slate-900 dark:text-white placeholder:normal-case placeholder:tracking-normal focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={redeeming || voucherCode.trim().length < 3}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors shrink-0"
+              >
+                {redeeming && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>Redeem Voucher</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Each voucher code can only be redeemed once and cannot be reused.
+            </p>
+          </form>
         </div>
       </div>
 

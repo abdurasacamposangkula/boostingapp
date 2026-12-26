@@ -42,6 +42,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Ticket,
 } from 'lucide-react';
 import { apiRequest, formatPHP, setSessionToken } from '../lib/api-client.ts';
 import { hasAdminPermission, isSuperAdmin, type AdminPermission } from '../lib/admin-permissions.ts';
@@ -57,7 +58,8 @@ import {
 } from './admin/AdminOperationsTabs.tsx';
 import { AdminToolsTab, AdminTransactionsTab } from './admin/AdminExtraTabs.tsx';
 import { AdminManageAdminsTab } from './admin/AdminManageAdminsTab.tsx';
-import type { AdminOverviewResponse, OrderItem, SiteSettings, UserProfile } from '../types.ts';
+import { AdminVouchersTab } from './admin/AdminVouchersTab.tsx';
+import type { AdminOverviewResponse, OrderItem, ServiceItem, SiteSettings, UserProfile } from '../types.ts';
 
 interface AdminPanelViewProps {
   currentUser: UserProfile;
@@ -165,6 +167,19 @@ export function AdminPanelView({
     const start = (safeUserPage - 1) * USERS_PER_PAGE;
     return filteredUsers.slice(start, start + USERS_PER_PAGE);
   }, [filteredUsers, safeUserPage]);
+
+  const serviceById = useMemo(() => {
+    const map = new Map<number, ServiceItem>();
+    if (overview) {
+      for (const s of overview.services) map.set(s.id, s);
+    }
+    return map;
+  }, [overview]);
+
+  const unreadableProviders = useMemo(() => {
+    if (!overview) return [];
+    return overview.providers.filter((p) => p.isActive && p.keyReadable === false);
+  }, [overview]);
 
   if (loading && !overview) {
     return (
@@ -378,6 +393,7 @@ export function AdminPanelView({
     { id: 'categories', label: 'Categories', badge: m.totalCategories, icon: FolderTree },
     { id: 'providers', label: 'API Providers', icon: CloudDownload },
     { id: 'deposits', label: 'Deposits', badge: m.pendingDeposits, icon: Wallet },
+    { id: 'vouchers', label: 'Vouchers', icon: Ticket },
     { id: 'transactions', label: 'Ledger', badge: overview.transactions.length, icon: ReceiptText },
     { id: 'users', label: 'Users', badge: m.totalUsers, icon: Users },
     { id: 'tickets', label: 'Tickets', badge: m.openTickets, icon: MessageSquare },
@@ -684,6 +700,24 @@ export function AdminPanelView({
       {/* 2. Orders Manager */}
       {effectiveTab === 'orders' && (
         <div className="space-y-4">
+          {unreadableProviders.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/35 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+              <span>
+                <strong>API key needs re-save:</strong>{' '}
+                {unreadableProviders.map((p) => p.name).join(', ')} — orders cannot be forwarded automatically until you re-paste the active API key and click Update Provider.
+              </span>
+              {hasAdminPermission(currentUser, 'providers') && (
+                <button
+                  type="button"
+                  onClick={() => setTab('providers')}
+                  className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
+                >
+                  Open API Providers
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative w-56">
@@ -808,6 +842,17 @@ export function AdminPanelView({
                 ) : (
                   filteredOrders.map((o) => {
                     const checked = selectedOrderIds.has(o.id);
+                    const liveSvc = serviceById.get(o.serviceId);
+                    const linkedProviderName =
+                      liveSvc && liveSvc.providerName && liveSvc.providerName !== 'Direct'
+                        ? liveSvc.providerName
+                        : o.providerName && o.providerName !== 'Direct'
+                          ? o.providerName
+                          : null;
+                    const hasLinkedProvider = Boolean(
+                      linkedProviderName &&
+                        (!liveSvc || (liveSvc.providerName !== 'Direct' && liveSvc.providerServiceId)),
+                    );
                     return (
                       <tr key={o.id} className={checked ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
                         <td className="py-3 px-3">
@@ -835,9 +880,9 @@ export function AdminPanelView({
                             <div className="text-[10px] text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                               {o.providerName || 'API'} #{o.providerOrderId}
                             </div>
-                          ) : o.providerName && o.providerName !== 'Direct' ? (
+                          ) : hasLinkedProvider ? (
                             <div className="text-[10px] text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                              Not sent ({o.providerName})
+                              Not sent ({linkedProviderName})
                             </div>
                           ) : null}
                         </td>
@@ -854,7 +899,7 @@ export function AdminPanelView({
                             </div>
                           )}
                           {o.providerError && (
-                            <div className="mt-0.5 text-[10px] text-rose-600 dark:text-rose-400 truncate" title={o.providerError}>
+                            <div className="mt-0.5 text-[10px] text-rose-600 dark:text-rose-400 whitespace-normal break-words leading-snug">
                               {o.providerError}
                             </div>
                           )}
@@ -884,20 +929,24 @@ export function AdminPanelView({
                               )}
                               <span>Sync</span>
                             </button>
-                          ) : o.status !== 'Canceled' && o.providerName !== 'Direct' ? (
+                          ) : o.status !== 'Canceled' && hasLinkedProvider ? (
                             <button
                               type="button"
                               disabled={sendingOrderId === o.id}
                               onClick={() => void sendOrderToProvider(o.id)}
-                              title="Send order to API provider"
-                              className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                              title={o.providerError ? 'Retry sending order to API provider' : 'Send order to API provider'}
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold text-white disabled:opacity-50 ${
+                                o.providerError
+                                  ? 'bg-amber-600 hover:bg-amber-700'
+                                  : 'bg-blue-600 hover:bg-blue-700'
+                              }`}
                             >
                               {sendingOrderId === o.id ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               ) : (
                                 <CloudDownload className="h-3 w-3" />
                               )}
-                              <span>Send</span>
+                              <span>{o.providerError ? 'Retry' : 'Send'}</span>
                             </button>
                           ) : null}
                           <button
@@ -956,6 +1005,11 @@ export function AdminPanelView({
           onRefresh={onRefresh}
           onNotify={notify}
         />
+      )}
+
+      {/* 6b. Vouchers Generator & Sheet */}
+      {effectiveTab === 'vouchers' && (
+        <AdminVouchersTab onNotify={notify} />
       )}
 
       {/* 7. Users Manager */}

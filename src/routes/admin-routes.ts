@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { and, asc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   announcements,
@@ -15,6 +15,7 @@ import {
   tickets,
   transactions,
   users,
+  vouchers,
 } from '../db/schema.ts';
 import { getAdminOverview } from '../db/queries.ts';
 import { ensureCatalogSeeded } from '../db/seed.ts';
@@ -2691,6 +2692,221 @@ adminRouter.post(
     res.status(502).json({
       error: 'Unable to reach the AI caption assistant right now. Please try again shortly.',
     });
+  },
+);
+
+// ---------- Vouchers Management ----------
+const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomVoucherSegment(length: number): string {
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += VOUCHER_ALPHABET[bytes[i]! % VOUCHER_ALPHABET.length];
+  }
+  return out;
+}
+
+function buildVoucherCode(prefixRaw: string): string {
+  const cleaned = prefixRaw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CHOCO';
+  return `${cleaned}-${randomVoucherSegment(4)}-${randomVoucherSegment(4)}`;
+}
+
+async function listVouchersWithSummary() {
+  const rows = await db
+    .select({
+      id: vouchers.id,
+      code: vouchers.code,
+      amount: vouchers.amount,
+      status: vouchers.status,
+      notes: vouchers.notes,
+      createdByUserId: vouchers.createdByUserId,
+      usedByUserId: vouchers.usedByUserId,
+      usedByName: users.name,
+      usedByEmail: users.email,
+      usedAt: vouchers.usedAt,
+      createdAt: vouchers.createdAt,
+    })
+    .from(vouchers)
+    .leftJoin(users, eq(vouchers.usedByUserId, users.id))
+    .orderBy(desc(vouchers.createdAt), desc(vouchers.id));
+
+  let unusedCount = 0;
+  let usedCount = 0;
+  let unusedTotal = 0;
+  let usedTotal = 0;
+
+  for (const row of rows) {
+    const val = Number(row.amount) || 0;
+    if (row.status === 'used') {
+      usedCount += 1;
+      usedTotal += val;
+    } else {
+      unusedCount += 1;
+      unusedTotal += val;
+    }
+  }
+
+  return {
+    vouchers: rows.map((r) => ({
+      ...r,
+      usedAt: r.usedAt ? new Date(r.usedAt).toISOString() : null,
+      createdAt: new Date(r.createdAt).toISOString(),
+    })),
+    summary: {
+      total: rows.length,
+      unusedCount,
+      usedCount,
+      unusedTotal: Number(unusedTotal.toFixed(2)),
+      usedTotal: Number(usedTotal.toFixed(2)),
+    },
+  };
+}
+
+const generateVouchersSchema = z.object({
+  amount: z.coerce.number().positive('Amount must be greater than ₱0.').max(1000000, 'Amount is too large.'),
+  count: z.coerce.number().int().min(1).max(200).optional().default(1),
+  prefix: z.string().trim().max(12).optional().default('CHOCO'),
+  customCode: z.string().trim().max(40).optional(),
+  notes: z.string().trim().max(200).optional(),
+});
+
+adminRouter.get(
+  '/vouchers',
+  requireAdminPermission('vouchers'),
+  async (_req, res) => {
+    try {
+      const data = await listVouchersWithSummary();
+      res.json(data);
+    } catch (error) {
+      console.error('GET /api/admin/vouchers failed:', error);
+      res.status(500).json({ error: 'Unable to load vouchers.' });
+    }
+  },
+);
+
+adminRouter.post(
+  '/vouchers/generate',
+  requireAdminPermission('vouchers'),
+  async (req: AuthRequest, res) => {
+    const parsed = generateVouchersSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid voucher details.' });
+      return;
+    }
+
+    const amountStr = parsed.data.amount.toFixed(4);
+    const notesVal = parsed.data.notes?.trim() || null;
+    const rawCustom = parsed.data.customCode?.trim();
+
+    try {
+      if (rawCustom) {
+        const normalized = rawCustom.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (normalized.length < 3) {
+          res.status(400).json({ error: 'Custom code must have at least 3 letters or numbers.' });
+          return;
+        }
+        const [inserted] = await db
+          .insert(vouchers)
+          .values({
+            code: normalized,
+            amount: amountStr,
+            status: 'unused',
+            notes: notesVal,
+            createdByUserId: req.authUser!.id,
+          })
+          .onConflictDoNothing({ target: vouchers.code })
+          .returning();
+
+        if (!inserted) {
+          res.status(409).json({
+            error: `Voucher code "${normalized}" already exists. Duplicates are not allowed.`,
+          });
+          return;
+        }
+
+        const data = await listVouchersWithSummary();
+        res.status(201).json({
+          created: [inserted],
+          ...data,
+        });
+        return;
+      }
+
+      const targetCount = parsed.data.count;
+      const insertedRows: Array<typeof vouchers.$inferSelect> = [];
+      let attempts = 0;
+      const maxAttempts = targetCount * 6;
+
+      while (insertedRows.length < targetCount && attempts < maxAttempts) {
+        const needed = targetCount - insertedRows.length;
+        const batch = new Set<string>();
+        while (batch.size < needed) {
+          batch.add(buildVoucherCode(parsed.data.prefix));
+        }
+        attempts += needed;
+
+        const rows = await db
+          .insert(vouchers)
+          .values(
+            Array.from(batch).map((code) => ({
+              code,
+              amount: amountStr,
+              status: 'unused',
+              notes: notesVal,
+              createdByUserId: req.authUser!.id,
+            })),
+          )
+          .onConflictDoNothing({ target: vouchers.code })
+          .returning();
+
+        insertedRows.push(...rows);
+      }
+
+      if (insertedRows.length === 0) {
+        res.status(500).json({ error: 'Unable to generate unique voucher codes. Please try again.' });
+        return;
+      }
+
+      const data = await listVouchersWithSummary();
+      res.status(201).json({
+        created: insertedRows,
+        ...data,
+      });
+    } catch (error) {
+      console.error('POST /api/admin/vouchers/generate failed:', error);
+      res.status(500).json({ error: 'Unable to generate vouchers right now.' });
+    }
+  },
+);
+
+adminRouter.delete(
+  '/vouchers/:id',
+  requireAdminPermission('vouchers'),
+  async (req, res) => {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid voucher ID.' });
+      return;
+    }
+
+    try {
+      const [existing] = await db.select().from(vouchers).where(eq(vouchers.id, id)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Voucher not found.' });
+        return;
+      }
+      if (existing.status === 'used') {
+        res.status(400).json({ error: 'Used vouchers cannot be deleted to preserve audit records.' });
+        return;
+      }
+
+      await db.delete(vouchers).where(and(eq(vouchers.id, id), eq(vouchers.status, 'unused')));
+      res.json({ deletedId: id });
+    } catch (error) {
+      console.error('DELETE /api/admin/vouchers/:id failed:', error);
+      res.status(500).json({ error: 'Unable to delete voucher.' });
+    }
   },
 );
 

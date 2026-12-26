@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { z } from 'zod';
-import { eq, desc, asc, and, gt, isNull } from 'drizzle-orm';
+import { eq, desc, asc, and, gt, isNull, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   announcements,
@@ -16,6 +16,7 @@ import {
   tickets,
   transactions,
   users,
+  vouchers,
 } from './src/db/schema.ts';
 import {
   getCatalog,
@@ -865,6 +866,115 @@ app.post('/api/wallet/deposit', requireAuth, async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('POST /api/wallet/deposit failed:', error);
     res.status(500).json({ error: 'Unable to submit deposit request.' });
+  }
+});
+
+const redeemVoucherSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3, 'Enter a valid voucher code.')
+    .max(64, 'Voucher code is too long.'),
+});
+
+app.post('/api/wallet/redeem-voucher', requireAuth, async (req: AuthRequest, res) => {
+  const parsed = redeemVoucherSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message ?? 'Please enter a valid voucher code.',
+    });
+    return;
+  }
+
+  const normalizedCode = parsed.data.code.toUpperCase().replace(/\s+/g, '');
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(vouchers)
+        .set({
+          status: 'used',
+          usedByUserId: req.authUser!.id,
+          usedAt: new Date(),
+        })
+        .where(and(eq(vouchers.code, normalizedCode), eq(vouchers.status, 'unused')))
+        .returning();
+
+      if (!claimed) {
+        const [existing] = await tx
+          .select({ id: vouchers.id, status: vouchers.status })
+          .from(vouchers)
+          .where(eq(vouchers.code, normalizedCode))
+          .limit(1);
+
+        if (!existing) {
+          return { ok: false as const, status: 404, error: 'Voucher code not found. Double-check the code and try again.' };
+        }
+        return { ok: false as const, status: 409, error: 'This voucher code has already been used.' };
+      }
+
+      const amountNum = Number(claimed.amount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        throw new Error('Voucher amount is invalid.');
+      }
+      const amountStr = amountNum.toFixed(4);
+
+      const [creditedUser] = await tx
+        .update(users)
+        .set({
+          balance: sql`${users.balance} + ${amountStr}::numeric`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, req.authUser!.id))
+        .returning();
+
+      if (!creditedUser) {
+        throw new Error('User account not found.');
+      }
+
+      const [txRecord] = await tx
+        .insert(transactions)
+        .values({
+          userId: req.authUser!.id,
+          type: 'voucher',
+          paymentMethod: 'Voucher',
+          referenceNo: claimed.code,
+          amount: amountStr,
+          balanceAfter: creditedUser.balance,
+          status: 'Completed',
+          notes: claimed.notes
+            ? `Voucher redeemed: ${claimed.notes}`
+            : 'Voucher redeemed',
+        })
+        .returning();
+
+      return {
+        ok: true as const,
+        voucher: {
+          code: claimed.code,
+          amount: claimed.amount,
+          usedAt: claimed.usedAt,
+        },
+        balance: creditedUser.balance,
+        totalSpent: creditedUser.totalSpent,
+        transaction: txRecord,
+      };
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json({
+      voucher: result.voucher,
+      balance: result.balance,
+      totalSpent: result.totalSpent,
+      transaction: result.transaction,
+    });
+  } catch (error) {
+    console.error('POST /api/wallet/redeem-voucher failed:', error);
+    res.status(500).json({ error: 'Unable to redeem voucher right now.' });
   }
 });
 

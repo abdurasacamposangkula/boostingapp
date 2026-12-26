@@ -5,6 +5,7 @@ export const ADMIN_PERMISSION_DEFS = [
   { key: 'categories', label: 'Categories', description: 'Create, edit & reorder categories' },
   { key: 'providers', label: 'API Providers', description: 'Manage providers, balance & fetch services' },
   { key: 'deposits', label: 'Deposits', description: 'Approve/reject deposits (payment accounts: Super Admin only)' },
+  { key: 'vouchers', label: 'Vouchers', description: 'Generate unique single-use vouchers & track used/unused sheet' },
   { key: 'transactions', label: 'Ledger', description: 'View full transaction history & CSV export' },
   { key: 'users', label: 'Users', description: 'View members, wallet credits & reset links' },
   { key: 'tickets', label: 'Tickets', description: 'Read and reply to support tickets' },

@@ -203,6 +203,18 @@ export const siteSettings = pgTable('site_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const vouchers = pgTable('vouchers', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  amount: numeric('amount', { precision: 12, scale: 4 }).notNull(),
+  status: text('status').notNull().default('unused'), // 'unused' | 'used'
+  notes: text('notes'),
+  createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  usedByUserId: integer('used_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  usedAt: timestamp('used_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(sessions),
   orders: many(orders),
